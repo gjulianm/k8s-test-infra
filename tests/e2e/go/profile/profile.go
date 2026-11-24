@@ -12,9 +12,7 @@
 // can never disagree with what was rendered onto the node:
 //
 //   - ExpectedGPUs  = len(devices)                         (nvml-mock.gpuCount)
-//   - ExpectedHCAs  = infiniband.enabled ? GPUs*hcas_per_gpu : 0, or, for a
-//     profile with NIC slots, the RDMA devices its captured node shows
-//     (slotNICs)
+//   - ExpectedHCAs  = infiniband.enabled ? GPUs*hcas_per_gpu : 0
 //   - ExpectedNV    = len(nvlink.switches) > 0 ? links_per_gpu : 0
 //   - FabricMgr     = len(nvlink.switches) > 0 || device_defaults.fabric.state == "auto"
 //   - ExpectedPCIBridges = nvlink.switches carrying a device_id
@@ -28,7 +26,6 @@
 package profile
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -142,10 +139,6 @@ type rawProfile struct {
 		HCAsPerGPU int    `json:"hcas_per_gpu"`
 		LinkLayer  string `json:"link_layer"`
 	} `json:"infiniband"`
-	// NICs are the profile's NIC slots (MEP-0016), only counted here.
-	NICs struct {
-		Slots []any `json:"slots"`
-	} `json:"nics"`
 	PCIeTopology struct {
 		RootComplexes []struct {
 			ID       string   `json:"id"`
@@ -200,7 +193,6 @@ type Profile struct {
 	gpuCount    int
 	ibEnabled   bool
 	hcasPerGPU  int
-	hcaCount    int // set for a profile with NIC slots, instead of hcasPerGPU
 	roce        bool
 	linksPerGPU int
 	hasSwitches bool
@@ -354,49 +346,14 @@ func Load(profilesDir, name string) (Profile, error) {
 		p.pciRoots = 1
 	}
 	p.pciAddrs, p.gpuNUMA = pciLocality(raw)
-	if err := p.applyNetwork(raw); err != nil {
-		return Profile{}, fmt.Errorf("profile %q: %w", path, err)
-	}
-	return p, nil
-}
-
-// applyNetwork settles the InfiniBand expectations. A profile that declares
-// NIC slots (MEP-0016) takes them from slotNICs, written from the hardware
-// captures, so a bug in the node agent's resolver can't move the expectation
-// with it.
-func (p *Profile) applyNetwork(raw rawProfile) error {
 	// An IB-enabled profile that forgot hcas_per_gpu would silently expect 0
-	// HCAs; every profile with an infiniband block sets it explicitly. Default
-	// to 1 when enabled but unset so a missing key does not weaken the
-	// assertion.
+	// HCAs; every shipped profile sets it explicitly (1, or 3 on vrnvl72).
+	// Default to 1 when enabled but unset so a missing key does not weaken
+	// the assertion.
 	if p.ibEnabled && p.hcasPerGPU == 0 {
 		p.hcasPerGPU = 1
 	}
-	if len(raw.NICs.Slots) == 0 {
-		return nil
-	}
-	nics, ok := slotNICs[p.Name]
-	if !ok {
-		return errors.New("the profile declares NIC slots: add the RDMA devices its captured node shows to slotNICs")
-	}
-	p.ibEnabled, p.hcaCount, p.roce = true, nics.rdmaDevices, nics.roce
-	return nil
-}
-
-// slotNICs are the RDMA devices a node of each profile with NIC slots shows
-// through the ib simulator, as counted on the captured node.
-var slotNICs = map[string]struct {
-	rdmaDevices int
-	roce        bool
-}{
-	// A GB300 NVL72 tray on InfiniBand: the four ConnectX-8 scale-out NICs.
-	// The BlueField-3's two Ethernet RDMA devices show only once the ib
-	// simulator renders the NIC state itself (#1355); until then it shows
-	// the devices of one link layer.
-	"gb300": {rdmaDevices: 4},
-	// tests/hardware-captures/vr-nvl72/node-a/host-rdma-link.txt: mlx5_0 to
-	// mlx5_11, eight ConnectX-9 and four BlueField-4 PFs, all on Ethernet.
-	"vrnvl72": {rdmaDevices: 12, roce: true},
+	return p, nil
 }
 
 // pciLocality returns every PCI address pcie_topology declares, lowercased, and
@@ -598,9 +555,6 @@ func (p Profile) MIGCapable() bool { return p.migMaxInstances > 0 }
 func (p Profile) ExpectedHCAs() int {
 	if !p.ibEnabled {
 		return 0
-	}
-	if p.hcaCount > 0 {
-		return p.hcaCount
 	}
 	return p.gpuCount * p.hcasPerGPU
 }

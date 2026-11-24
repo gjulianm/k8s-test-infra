@@ -116,15 +116,15 @@ func documents(t *testing.T, profile, overrides string, helmArgs ...string) map[
 
 // TestFileModeNICsMatchTheResolver checks that a file-mode node of a GPU
 // profile with NIC slots carries exactly the state the resolver gives the
-// matching rack fixture for the node's name, and keeps today's ib rendering
-// through the legacy shape.
+// matching rack fixture for the node's name, while its infiniband block still
+// decides what the ib simulator shows.
 func TestFileModeNICsMatchTheResolver(t *testing.T) {
 	t.Setenv("NODE_NAME", "node-a")
 	for _, c := range []struct {
 		profile, rack string
-		legacy        agent.NetworkShape
+		shown         agent.NetworkShape
 	}{
-		{"gb300", "gb300-nvl72", agent.NetworkShape{HCACount: 4, HCAType: "MT4131", LinkLayer: "InfiniBand", RateGbps: 800}},
+		{"gb300", "gb300-nvl72", agent.NetworkShape{HCACount: 4, HCAType: "MT4129", LinkLayer: "InfiniBand", RateGbps: 400}},
 		{"vrnvl72", "vr-nvl72", agent.NetworkShape{HCACount: 12, HCAType: "MT4133", LinkLayer: "Ethernet", RateGbps: 200}},
 	} {
 		want := resolvedFixture(t, c.rack, "node-a", "[]")
@@ -140,8 +140,7 @@ func TestFileModeNICsMatchTheResolver(t *testing.T) {
 				shown := agent.NetworkShape{
 					HCACount: net.HCACount, HCAType: net.HCAType, LinkLayer: net.LinkLayer, RateGbps: net.RateGbps,
 				}
-				require.Equal(t, c.legacy, shown)
-				require.True(t, state.RDMAStack())
+				require.Equal(t, c.shown, shown, "the infiniband block, not the slots, decides what the node shows")
 			})
 		}
 	}
@@ -182,51 +181,87 @@ func function(t *testing.T, n *nicstate.NICs, addr string) nicstate.Function {
 }
 
 // TestInvalidNICDeclarationFailsOpen checks that a NIC declaration that
-// doesn't resolve leaves the node's GPUs simulated and says why, and that
-// fixing it recovers on the next reload, with no restart.
+// doesn't resolve leaves the node's GPUs simulated and says why: a node keeps
+// the NICs it last accepted while they still fit its GPUs, a node that never
+// accepted any has none, and fixing the declaration recovers on the next
+// reload, with no restart.
 func TestInvalidNICDeclarationFailsOpen(t *testing.T) {
 	t.Setenv("NODE_NAME", "node-a")
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	f := NewFileSource(configPath, "", 0, zap.NewNop())
 	var hash [32]byte
-	load := func(overrides string) *agent.State {
+	load := func(doc []byte) *agent.State {
 		t.Helper()
-		require.NoError(t, os.WriteFile(configPath, assembledDocument(t, "gb300", overrides), 0o600))
+		require.NoError(t, os.WriteFile(configPath, doc, 0o600))
 		u := reloadOnce(t, f, &hash)
 		require.NotNil(t, u)
 		require.NoError(t, u.Err, "a bad NIC declaration must not fail the update")
 		require.Len(t, u.State.Devices, 4, "the GPUs are still simulated")
+		require.True(t, u.State.NodeShape.Network.IBEnabled, "the infiniband block still drives the node")
 		return u.State
 	}
-	const bad, badReason = "[{slots: [nic0], configuration: eth}]",
-		`slot nic0 (with NIC overrides): profile cx8-c8280z has no configuration "eth"`
+	bad := assembledDocument(t, "gb300", "[{slots: [nic0], configuration: eth}]")
+	const badReason = `slot nic0 (with NIC overrides): profile cx8-c8280z has no configuration "eth"`
 
-	// A node that never resolved its NICs starts without them.
+	// A node that never accepted NICs runs without them; a GPU whose parent
+	// was a NIC switch port sits below its root port.
 	s := load(bad)
 	require.True(t, s.NICs.Empty())
 	require.False(t, s.NICsKept)
 	require.Contains(t, s.NICError, badReason)
-	require.False(t, s.NodeShape.Network.IBEnabled)
+	require.Equal(t, "0008:00:00.0", s.NICs.GPUs[0].Parent)
 
 	// Fixing the declaration applies without a restart.
-	s = load("[{slots: [nic0], configuration: eth-multiplane}]")
+	s = load(assembledDocument(t, "gb300", "[{slots: [nic0], configuration: eth-multiplane}]"))
 	require.Empty(t, s.NICError)
 	require.Len(t, s.NICs.Instances, 5)
-	resolved, network := s.NICs, s.NodeShape.Network
+	accepted := s.NICs
 
-	// A node that resolved its NICs keeps them through a bad edit.
+	// A node that accepted NICs keeps them through a bad edit.
 	s = load(bad)
 	require.Contains(t, s.NICError, badReason)
 	require.True(t, s.NICsKept)
-	require.Equal(t, resolved, s.NICs)
-	require.Equal(t, network, s.NodeShape.Network)
+	require.Equal(t, accepted, s.NICs)
 	require.True(t, strings.HasPrefix(s.NICStatus(), "NIC declaration ignored, keeping the NICs last resolved: "))
 
 	// The next declaration that resolves replaces them.
-	s = load("[]")
+	s = load(assembledDocument(t, "gb300", "[]"))
 	require.Empty(t, s.NICError)
 	require.False(t, s.NICsKept)
 	require.Equal(t, *resolvedFixture(t, "gb300-nvl72", "node-a", "[]"), s.NICs)
+}
+
+// TestKeptNICsMustFitTheNewTree starts from a valid GB300 node and then puts
+// an NVSwitch on nic0's network function. The kept NICs would collide with
+// it, so the node runs without NICs, its GPUs below their root ports.
+func TestKeptNICsMustFitTheNewTree(t *testing.T) {
+	t.Setenv("NODE_NAME", "node-a")
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	f := NewFileSource(configPath, "", 0, zap.NewNop())
+	var hash [32]byte
+	good := assembledDocument(t, "gb300", "[]")
+	require.NoError(t, os.WriteFile(configPath, good, 0o600))
+	u := reloadOnce(t, f, &hash)
+	require.Empty(t, u.State.NICError)
+	require.False(t, u.State.NICs.Empty())
+
+	collision := bytes.Replace(good, []byte(`bdf: "0000:c3:00.0"`), []byte(`bdf: "0000:03:00.0"`), 1)
+	require.NoError(t, os.WriteFile(configPath, collision, 0o600))
+	u = reloadOnce(t, f, &hash)
+	require.NoError(t, u.Err)
+	s := u.State
+	require.Contains(t, s.NICError, "PCI address 0000:03:00.0 is both NVSwitch 2 and a function of NIC slot nic0")
+	require.False(t, s.NICsKept, "the kept NICs collide with the new NVSwitch too")
+	require.True(t, s.NICs.Empty())
+	parents := map[string]string{}
+	for _, g := range s.NICs.GPUs {
+		parents[g.Address] = g.Parent
+	}
+	require.Equal(t, map[string]string{
+		"0008:06:00.0": "0008:00:00.0", "0009:06:00.0": "0009:00:00.0",
+		"0018:06:00.0": "0018:00:00.0", "0019:06:00.0": "0019:00:00.0",
+	}, parents)
+	require.True(t, strings.HasPrefix(s.NICStatus(), "NIC declaration ignored, the node has no NICs until it resolves: "))
 }
 
 // TestNICDocumentIsStrict checks that a misspelled NIC field is reported, not
@@ -239,8 +274,9 @@ func TestNICDocumentIsStrict(t *testing.T) {
 	require.Contains(t, state.NICError, `unknown field "systemImage"`)
 }
 
-// TestProfilesWithoutSlotsKeepTheirInfinibandBlock checks that the legacy
-// block still drives the network shape where a profile declares no NICs.
+// TestProfilesWithoutSlotsKeepTheirInfinibandBlock checks that a profile
+// without NIC slots has no NIC state and its infiniband block drives the
+// network shape, as it does for every profile until #1355.
 func TestProfilesWithoutSlotsKeepTheirInfinibandBlock(t *testing.T) {
 	t.Setenv("NODE_NAME", "node-a")
 	path := filepath.Join(chartDir, "profiles", "gb200.yaml")
@@ -251,7 +287,6 @@ func TestProfilesWithoutSlotsKeepTheirInfinibandBlock(t *testing.T) {
 	require.True(t, state.NICs.Empty())
 	require.Empty(t, state.NICError)
 	require.True(t, state.NodeShape.Network.IBEnabled)
-	require.True(t, state.RDMAStack())
 }
 
 // Every shipped GPU profile that declares NIC slots must name NIC profiles the
@@ -368,4 +403,28 @@ func TestShippedProfilesHaveUniqueAddresses(t *testing.T) {
 		require.NoError(t, err, name)
 		require.Empty(t, state.NICError, name)
 	}
+}
+
+// TestRepeatedNICKeyKeepsTheLastValidState edits the ConfigMap by hand, as
+// kubectl edit would, to repeat a key inside a NIC slot. The reload reports
+// it and keeps the NICs the node accepted before.
+func TestRepeatedNICKeyKeepsTheLastValidState(t *testing.T) {
+	t.Setenv("NODE_NAME", "node-a")
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	f := NewFileSource(configPath, "", 0, zap.NewNop())
+	var hash [32]byte
+	good := assembledDocument(t, "gb300", "[]")
+	require.NoError(t, os.WriteFile(configPath, good, 0o600))
+	u := reloadOnce(t, f, &hash)
+	require.Empty(t, u.State.NICError)
+	accepted := u.State.NICs
+
+	edited := bytes.Replace(good, []byte("      profile: cx8-c8280z\n"), []byte("      profile: cx8-c8280z\n      profile: cx7-hhhl\n"), 1)
+	require.NotEqual(t, good, edited)
+	require.NoError(t, os.WriteFile(configPath, edited, 0o600))
+	u = reloadOnce(t, f, &hash)
+	require.NoError(t, u.Err)
+	require.Contains(t, u.State.NICError, `key "profile" is repeated`)
+	require.True(t, u.State.NICsKept)
+	require.Equal(t, accepted, u.State.NICs)
 }

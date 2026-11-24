@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
 // twoRootState is a gb300-shaped node: two host bridges, two GPUs each.
@@ -222,14 +220,4 @@ func TestHasPCITopology_TracksPCITopology(t *testing.T) {
 			require.Equal(t, len(state.PCITopology()) > 0, state.HasPCITopology())
 		})
 	}
-}
-
-func TestRDMAStackFollowsNICsOrTheLegacyBlock(t *testing.T) {
-	t.Parallel()
-
-	require.False(t, (&State{}).RDMAStack())
-	legacy := &State{NodeShape: NodeShape{Network: NetworkShape{IBEnabled: true}}}
-	require.True(t, legacy.RDMAStack())
-	slots := &State{NICs: nicstate.NICs{Devices: []nicstate.RDMADevice{{Name: "mlx5_0"}}}}
-	require.True(t, slots.RDMAStack())
 }

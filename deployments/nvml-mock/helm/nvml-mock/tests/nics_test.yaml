@@ -259,3 +259,34 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "missing property 'apiVersion'"
+
+  - it: should merge nics.rdma over the profile's software.rdma, false included
+    set:
+      gpu:
+        profile: gb300
+      nics:
+        rdma:
+          ipoib: false
+          umadMode: "666"
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^software:\n  rdma:\n    driverVersion: 25\.10-2\.4\.1\n    ipoib: false\n    umad: true\n    umadMode: "666"$'
+
+  - it: should refuse a GPU profile document that repeats a top-level NIC key
+    set:
+      gpu:
+        customConfig: |
+          version: "1.0"
+          system:
+            driver_version: "580.65.06"
+          devices:
+            - index: 0
+          software:
+            rdma: {umad: true}
+          software:
+            rdma: {umad: false}
+    asserts:
+      - failedTemplate:
+          errorMessage: 'the GPU profile document repeats the top-level key "software"; merge the two'
+

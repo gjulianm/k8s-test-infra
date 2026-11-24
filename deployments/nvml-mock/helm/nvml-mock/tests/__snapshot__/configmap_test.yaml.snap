@@ -1632,6 +1632,23 @@ should match snapshot with default gb300 profile:
               uuid: "NVSwitch-GB300-0000-0000-0000-000000000003"
 
         # =============================================================================
+        # InfiniBand topology - 1 ConnectX-7 NDR HCA per GPU (typical GB300 NVL72)
+        # =============================================================================
+        infiniband:
+          enabled: true
+          hca_type: "MT4129"
+          fw_version: "28.43.1000"
+          hw_rev: "0x0"
+          board_id: "MT_0000000838"
+          link_layer: "InfiniBand"
+          rate_gbps: 400
+          port_state: "ACTIVE"
+          phys_state: "LinkUp"
+          hcas_per_gpu: 1
+          guid_prefix: "9b88c2:0301:cd"
+          node_desc_template: "{node_name} mlx5_{idx}"
+
+        # =============================================================================
         # PCIe topology (consumed by render-pci-sysfs to materialize
         # /sys/bus/pci/devices/<bdf> -> ../../../devices/pciDDDD:BB/<bdf> symlinks
         # and per-device numa_node files). As captured on a GB300 NVL72 tray: each
@@ -1667,6 +1684,10 @@ should match snapshot with default gb300 profile:
         # slots, root ports and GPU parents are in
         # internal/nic/testdata/rackprofiles/gb300-nvl72.yaml, and a test keeps them
         # equal.
+        #
+        # The node agent resolves these slots into its NIC state, which it reports but
+        # doesn't render yet: the infiniband block above still drives what the node
+        # shows until the ib simulator renders the NIC state (#1355).
         # =============================================================================
         # The node image's RDMA stack: whether ib_umad and ib_ipoib load, and the
         # version the NIC driver module reports.
@@ -1915,7 +1936,7 @@ should match snapshot with default gb300 profile:
               identities:
                 SN: asic
                 V3: asic
-                VU: asic
+                VU: SN
               keywords:
                 EC: A5
                 V0: PCIeGen5 x16
@@ -4738,6 +4759,25 @@ should match snapshot with vrnvl72 profile:
               uuid: "NVSwitch-VR-0000-0000-0000-000000000003"
 
         # =============================================================================
+        # Scale-out network - 12 RDMA devices per tray, all RoCE: 8 ConnectX-9 ports
+        # at 200 Gb/s and 4 BlueField-4 ports at 400 Gb/s. A profile has one NIC
+        # type, so all 12 are modelled as ConnectX-9.
+        # =============================================================================
+        infiniband:
+          enabled: true
+          hca_type: "MT4133"                # ConnectX-9
+          fw_version: "82.48.4222"
+          hw_rev: "0"                       # sysfs hw_rev, as ibstat prints it (ibv_devinfo shows 0x0)
+          board_id: "MT_0000001658"
+          link_layer: "Ethernet"
+          rate_gbps: 200
+          port_state: "ACTIVE"
+          phys_state: "LinkUp"
+          hcas_per_gpu: 3
+          guid_prefix: "9b88c2:0301:ce"
+          node_desc_template: "{node_name} mlx5_{idx}"
+
+        # =============================================================================
         # PCIe topology: every GPU has its own host bridge, two per Vera NUMA node.
         # =============================================================================
         pcie_topology:
@@ -4767,6 +4807,10 @@ should match snapshot with vrnvl72 profile:
         # below the root ports. The same slots, root ports and GPU parents are in
         # internal/nic/testdata/rackprofiles/vr-nvl72.yaml, and a test keeps them
         # equal.
+        #
+        # The node agent resolves these slots into its NIC state, which it reports but
+        # doesn't render yet: the infiniband block above still drives what the node
+        # shows until the ib simulator renders the NIC state (#1355).
         # =============================================================================
         # The node image's RDMA stack: whether ib_umad and ib_ipoib load, and the
         # version the NIC driver module reports.

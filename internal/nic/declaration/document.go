@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 
+	yaml3 "go.yaml.in/yaml/v3"
 	"sigs.k8s.io/yaml"
 
 	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
@@ -56,6 +57,9 @@ func (d *Document) Declares() bool {
 // silently dropped, and validates each NIC profile. The slots need the
 // Node's GPU slots to validate, which ValidateNode does.
 func DecodeDocument(data []byte) (*Document, error) {
+	if err := repeatedNICKeys(data); err != nil {
+		return nil, err
+	}
 	j, err := yaml.YAMLToJSON(data)
 	if err != nil {
 		return nil, fmt.Errorf("parse config document: %w", err)
@@ -63,6 +67,9 @@ func DecodeDocument(data []byte) (*Document, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(j, &top); err != nil {
 		return nil, fmt.Errorf("parse config document: %w", err)
+	}
+	if err := checkRawDocument(j); err != nil {
+		return nil, err
 	}
 
 	out := &Document{Profiles: Profiles{}}
@@ -108,4 +115,83 @@ func decodeKey(top map[string]json.RawMessage, key, field string, into any) erro
 		return fmt.Errorf("%s: %w", field, err)
 	}
 	return nil
+}
+
+// nicKeys are the config document's top-level keys that hold NICs; the rest
+// is the NVML engine's, which reads it its own way.
+var nicKeys = []string{"nics", "software", "nic_overrides", "nic_profiles"}
+
+// repeatedNICKeys rejects a key that appears twice in one mapping of the NIC
+// part of a config document, or a NIC key that appears twice at the top.
+// Converting YAML to JSON keeps the last silently, so a pasted slot field or
+// a second nics block would quietly replace another.
+func repeatedNICKeys(data []byte) error {
+	var root yaml3.Node
+	if err := yaml3.Unmarshal(data, &root); err != nil {
+		return fmt.Errorf("parse config document: %w", err)
+	}
+	if len(root.Content) == 0 || root.Content[0].Kind != yaml3.MappingNode {
+		return nil
+	}
+	top := root.Content[0]
+	seen := map[string]bool{}
+	var errs []error
+	for i := 0; i+1 < len(top.Content); i += 2 {
+		key := top.Content[i].Value
+		if !slices.Contains(nicKeys, key) {
+			continue
+		}
+		if seen[key] {
+			errs = append(errs, fmt.Errorf("line %d: key %q is repeated", top.Content[i].Line, key))
+		}
+		seen[key] = true
+		errs = append(errs, repeatedKeys(top.Content[i+1], key)...)
+	}
+	return errors.Join(errs...)
+}
+
+// repeatedKeys finds the keys repeated within any mapping below n.
+func repeatedKeys(n *yaml3.Node, path string) []error {
+	var errs []error
+	switch n.Kind {
+	case yaml3.MappingNode:
+		seen := map[string]bool{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key := n.Content[i].Value
+			if seen[key] {
+				errs = append(errs, fmt.Errorf("%s: line %d: key %q is repeated", path, n.Content[i].Line, key))
+			}
+			seen[key] = true
+			errs = append(errs, repeatedKeys(n.Content[i+1], path+"."+key)...)
+		}
+	case yaml3.SequenceNode:
+		for i, item := range n.Content {
+			errs = append(errs, repeatedKeys(item, fmt.Sprintf("%s[%d]", path, i))...)
+		}
+	case yaml3.DocumentNode, yaml3.ScalarNode, yaml3.AliasNode:
+		// A scalar holds no keys, and an alias repeats a node checked where
+		// its anchor is.
+	}
+	return errs
+}
+
+// checkRawDocument checks the NIC parts of a config document, as JSON, against
+// the CRD schemas they share: slots and root ports with a rack profile's
+// topology, the RDMA software with its software, and the overrides with an
+// inventory's nicOverrides. NIC profiles are checked as they are decoded.
+func checkRawDocument(j []byte) error {
+	var raw any
+	if err := json.Unmarshal(j, &raw); err != nil {
+		return fmt.Errorf("parse config document: %w", err)
+	}
+	var pr problems
+	for _, part := range []struct{ path, kind, schemaPath string }{
+		{"nics.slots", kindRackProfile, "spec.node.topology.nics"},
+		{"nics.rootPorts", kindRackProfile, "spec.node.topology.rootPorts"},
+		{"software.rdma", kindRackProfile, "spec.software.rdma"},
+		{"nic_overrides", "SGPUInventory", "spec.rackGroups.[].nicOverrides"},
+	} {
+		checkRaw(&pr, lookup(raw, part.path), schemas[part.kind].at(part.schemaPath), part.path)
+	}
+	return pr.err()
 }

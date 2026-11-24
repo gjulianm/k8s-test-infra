@@ -51,15 +51,10 @@ type FileSource struct {
 	topologyPath   string
 	resyncInterval time.Duration
 	log            *zap.Logger
-	// resolved is the networking of the last state whose NIC declaration
-	// resolved; nil until one does.
-	resolved *networking
-}
-
-// networking is the part of a State its NIC declaration decides.
-type networking struct {
-	nics    nicstate.NICs
-	network agent.NetworkShape
+	// accepted is the NIC state of the last NIC declaration that resolved;
+	// nil until one does, and in memory only, so a restarted agent starts
+	// like a fresh node.
+	accepted *nicstate.NICs
 }
 
 // NewFileSource returns a FileSource that watches configPath and topologyPath.
@@ -221,7 +216,7 @@ func (f *FileSource) reload(ctx context.Context, ch chan<- agent.Update, lastHas
 	}
 	*lastHash = h
 
-	state, err := compileState(data, f.configPath)
+	state, err := compileStateWith(data, f.configPath, f.accepted)
 	if err != nil {
 		f.send(ctx, ch, agent.Update{Err: fmt.Errorf("%s: %w", f.configPath, err), At: time.Now()})
 		return
@@ -229,22 +224,22 @@ func (f *FileSource) reload(ctx context.Context, ch chan<- agent.Update, lastHas
 	state.ConfigRaw = data
 	state.TopologyRaw = topology
 	state.MIGProfilesRaw = migTable
-	f.keepResolvedNICs(state)
+	f.remember(state)
 	f.log.Info("state updated from config", zap.String("config", f.configPath))
 	f.send(ctx, ch, agent.Update{State: state, At: time.Now()})
 }
 
-// keepResolvedNICs fails open on a NIC declaration that doesn't resolve: a
-// node keeps the NICs it last resolved, so a bad edit takes none away from
-// running workloads, and only a node that never resolved one goes without.
-// The next declaration that resolves replaces them.
-func (f *FileSource) keepResolvedNICs(state *agent.State) {
-	if state.NICError == "" {
-		f.resolved = &networking{nics: state.NICs, network: state.NodeShape.Network}
-		return
-	}
-	if f.resolved != nil {
-		state.NICs, state.NodeShape.Network, state.NICsKept = f.resolved.nics, f.resolved.network, true
+// remember keeps the NIC state of a declaration that resolved, for failOpen
+// to fall back on when a later one doesn't. A node without NICs has none to
+// keep.
+func (f *FileSource) remember(state *agent.State) {
+	switch {
+	case state.NICError != "":
+	case state.NICs.Empty():
+		f.accepted = nil
+	default:
+		nics := state.NICs
+		f.accepted = &nics
 	}
 }
 
@@ -362,6 +357,12 @@ func compileIMEX(nvlink *engine.NVLinkConfig) agent.IMEXState {
 // is resolved relative to it. Callers with a config that carries its own table
 // inline pass "".
 func compileState(data []byte, configPath string) (*agent.State, error) {
+	return compileStateWith(data, configPath, nil)
+}
+
+// compileStateWith is compileState on a node whose last accepted NIC state is
+// retained, which a NIC declaration that doesn't resolve may fall back on.
+func compileStateWith(data []byte, configPath string, retained *nicstate.NICs) (*agent.State, error) {
 	cfg, err := parseProfile(data, configPath)
 	if err != nil {
 		return nil, err
@@ -428,7 +429,7 @@ func compileState(data []byte, configPath string) (*agent.State, error) {
 	// starts the daemon, so it is the one signal that both exist on this node.
 	state.Fabric.ManagerStateDir = strings.TrimSpace(os.Getenv(engine.EnvFabricStateDir))
 
-	if err := compileNetworking(data, &cfg, state, numDevices); err != nil {
+	if err := compileNetworking(data, &cfg, state, numDevices, retained); err != nil {
 		return nil, err
 	}
 
@@ -620,12 +621,6 @@ func compileNetwork(data []byte, numGPUs int) (agent.NetworkShape, error) {
 		hcaCount = numGPUs * ib.HCAsPerGPU
 	}
 
-	return networkShape(ib, hcaCount), nil
-}
-
-// networkShape is the ib simulator's view of hcaCount HCAs described by an
-// infiniband block with its defaults resolved.
-func networkShape(ib ibconfig.Infiniband, hcaCount int) agent.NetworkShape {
 	return agent.NetworkShape{
 		IBEnabled:        true,
 		HCACount:         hcaCount,
@@ -639,5 +634,5 @@ func networkShape(ib ibconfig.Infiniband, hcaCount int) agent.NetworkShape {
 		PortState:        ib.PortState,
 		PhysState:        ib.PhysState,
 		GUIDPrefix:       ib.GUIDPrefix,
-	}
+	}, nil
 }

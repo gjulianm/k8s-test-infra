@@ -165,9 +165,8 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
 
 ## InfiniBand mocking
 
-Each profile describes its NICs beside the GPU config: `gb300` and `vrnvl72`
-as [NIC slots](#nic-slots), the others as an `infiniband:` block. When the
-DaemonSet starts, `mock-ib` reads them and writes a fake sysfs tree at
+Each profile carries an `infiniband:` block alongside the GPU config. When the
+DaemonSet starts, `mock-ib` reads it and writes a fake sysfs tree at
 `/var/lib/nvml-mock/ib/sys/class/infiniband/...`. Inside the container, three
 LD_PRELOAD shims cooperate (preload order
 `libibmockumad.so:libibmockverbs.so:libibmocksys.so`):
@@ -235,16 +234,20 @@ RPATH can redirect that.
 | `h100`  | yes | ConnectX-7 (`MT4129`) | NDR 400 Gb/s | 1 |
 | `b200`  | yes | ConnectX-7 (`MT4129`) | NDR 400 Gb/s | 1 |
 | `gb200` | yes | ConnectX-7 (`MT4129`) | NDR 400 Gb/s | 1 |
-| `gb300` | yes | ConnectX-8 (`MT4131`) | XDR 800 Gb/s | 1, from [NIC slots](#nic-slots) |
-| `vrnvl72` | yes, RoCE | ConnectX-9 (`MT4133`) | 200 Gb/s | 3, from [NIC slots](#nic-slots) |
+| `gb300` | yes | ConnectX-7 (`MT4129`) | NDR 400 Gb/s | 1 |
+| `vrnvl72` | yes, RoCE | ConnectX-9 (`MT4133`) | 200 Gb/s | 3 |
 | `l40s`  | no  | — | — | — |
 | `t4`    | no  | — | — | — |
 
 ### NIC slots
 
-A profile with a captured NIC layout declares its NICs as data instead of an
-`infiniband:` block. Each NIC model is an `SNICProfile` in the chart's `nics/`
-directory: its PCI identity, firmware, and every firmware configuration it can
+A profile with a captured NIC layout, `gb300` or `vrnvl72`, also declares its
+NICs as data (MEP-0016). The node agent resolves them into its NIC state and
+reports it, but doesn't render it yet: until the `ib` simulator renders that
+state ([#1355](https://github.com/NVIDIA/k8s-test-infra/issues/1355)), the
+`infiniband:` block still decides what a node shows, and changing the NIC
+declaration changes nothing a workload sees. Each NIC model is an
+`SNICProfile` in the chart's `nics/` directory: its PCI identity, firmware, and every firmware configuration it can
 run, each declared as the ports, PCI functions and RDMA devices it produces.
 The GPU profile's `nics.slots` places NIC instances on the node, each naming a
 profile, a PCI placement and, optionally, a configuration. GPUs, NIC devices
@@ -254,7 +257,8 @@ sits below. The [CRD reference](crd-reference.md#snicprofile) lists the
 fields.
 
 The chart appends the NIC profiles the slots name to the node agent's
-configuration. Values change the selection without a new profile:
+configuration. Values change the selection without a new profile, and
+`nics.rdma` changes the profile's RDMA software, field by field:
 
 ```bash
 # GB300's four ConnectX-8 NICs in their Ethernet multi-plane configuration
@@ -269,25 +273,26 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
 their own. `nics.slots` replaces the profile's slots, root ports and GPU
 parents, which name each other's addresses; set `nics.rootPorts` and
 `nics.gpuParents` with it. The render fails, listing the valid choices, on a
-slot naming an unknown NIC profile or configuration and on an override naming
-a slot the node doesn't have.
+slot naming an unknown NIC profile or configuration, an override naming a slot
+the node doesn't have, a custom profile whose default configuration it doesn't
+define, and a GPU profile document that repeats a top-level NIC key. Any
+change to the document rolls the node agents.
 
 A declaration the node agent still can't resolve, such as a PCI device placed
 outside its root complex, a NIC on an address a GPU or NVSwitch already has,
-or a ConfigMap edited by hand, doesn't stop the node:
-it keeps the NICs it last resolved, or has none if it never resolved any, and
-its GPUs are simulated as usual. The agent logs the error, records it as a
-Warning Event on its pod (`NICDeclarationIgnored`), and `/readyz` names it
-under `nics` while the probe stays OK. A fixed declaration applies on the same
-pod, without a restart.
+or a ConfigMap edited by hand, doesn't stop the node. The agent checks the
+node's whole PCI tree, GPUs and NICs together: it keeps the NICs it last
+accepted if they still form a valid tree with the current GPUs and
+NVSwitches, and otherwise runs without NICs, a GPU below a NIC switch port
+then placed directly below its root port. Its GPUs are simulated as usual
+either way. The agent logs the error, records it as a Warning Event on its
+pod (`NICDeclarationIgnored`), and `/readyz` names it under `nics` while the
+probe stays OK. A fixed declaration applies on the same pod, without a
+restart. The kept state lives in the agent's memory only, so a restarted
+agent starts like a new node.
 
 The node agent resolves each slot into PCI functions, RDMA devices and netdevs
-with identifiers derived from the node's name. Until the `ib` simulator
-renders that state, a node shows its RDMA devices the way an `infiniband:`
-block would: those of the lowest-addressed RDMA device's link layer, all as
-that device's model. A `gb300` node shows its four ConnectX-8 devices on
-InfiniBand and not the BlueField-3's two Ethernet ports; a `vrnvl72` node
-shows its twelve RoCE devices as ConnectX-9.
+with identifiers derived from the node's name.
 
 ### `infiniband:` block schema
 
@@ -348,9 +353,8 @@ Two options, depending on intent:
 
   This disables `ibstat` / `ibping` / `iblinkinfo` mocking in the pod. The
   chart still renders the IB `Service` and `NetworkPolicy` because those track
-  whether the profile has RDMA devices (its `infiniband.enabled`, or NIC slots
-  whose configurations have RDMA devices), not the tier — use the next option
-  to drop them too.
+  the profile's `infiniband.enabled`, not the tier — use the next option to
+  drop them too.
 
 - **Set `infiniband.enabled: false` in the profile** via a custom profile
   file (preferred for full control). Note that `gpu.customConfig` *replaces

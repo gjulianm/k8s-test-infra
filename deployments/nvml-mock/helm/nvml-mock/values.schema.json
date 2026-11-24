@@ -670,6 +670,26 @@
             "minLength": 1
           }
         },
+        "rdma": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Changes to the GPU profile's software.rdma, merged over it.",
+          "properties": {
+            "umad": {
+              "type": "boolean"
+            },
+            "ipoib": {
+              "type": "boolean"
+            },
+            "umadMode": {
+              "type": "string",
+              "pattern": "^[0-7]{3,4}$"
+            },
+            "driverVersion": {
+              "type": "string"
+            }
+          }
+        },
         "overrides": {
           "type": "array",
           "description": "Changes to NIC slots, applied in order.",

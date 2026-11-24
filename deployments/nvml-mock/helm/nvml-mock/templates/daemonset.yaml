@@ -84,8 +84,8 @@ spec:
         {{- with omit (.Values.podAnnotations | default dict) "checksum/config" "checksum/mig-profiles" "kubectl.kubernetes.io/default-container" }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-        # Roll the DaemonSet on any config.yaml change.
-        checksum/config: {{ include "nvml-mock.gpuConfig" . | sha256sum }}
+        # Roll the DaemonSet on any config.yaml change, NIC part included.
+        checksum/config: {{ include "nvml-mock.nodeConfig" . | sha256sum }}
         {{- if $migProfiles }}
         # And on any change to the board's MIG table, which is a ConfigMap of
         # its own and so does not move the checksum above.

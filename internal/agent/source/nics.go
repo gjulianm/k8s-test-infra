@@ -12,69 +12,151 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
-	ibconfig "github.com/NVIDIA/k8s-test-infra/internal/ib/config"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
 
-// compileNetworking fills the node's NIC state and the ib simulator's network
-// shape. A profile that declares NIC slots (MEP-0016) gets both from its
-// slots; one that doesn't keeps its legacy infiniband block.
+// compileNetworking fills the network shape the ib simulator renders, from
+// the profile's infiniband block, and the node's NIC state, from its NIC
+// declaration (MEP-0016). The NIC state is reported but not rendered until
+// the ib simulator renders it (#1355); until then the infiniband block decides
+// what the node shows, and NIC overrides change nothing a workload sees.
 //
-// A NIC declaration that doesn't resolve fails open: the node keeps its GPUs
-// and goes without NICs, and the state says why, rather than the whole update
-// failing and the node staying on its last state.
-func compileNetworking(data []byte, cfg *engine.YAMLConfig, state *agent.State, numDevices int) error {
-	nics, declared, err := compileNICs(data, cfg, nodeName(state))
+// retained is the NIC state last accepted on this node, or nil; see failOpen.
+func compileNetworking(data []byte, cfg *engine.YAMLConfig, state *agent.State, numDevices int, retained *nicstate.NICs) error {
+	network, err := compileNetwork(data, numDevices)
 	if err != nil {
-		state.NICError = err.Error()
+		return err
 	}
-	state.NICs = nics
-	if !declared {
-		network, err := compileNetwork(data, numDevices)
-		if err != nil {
-			return err
-		}
-		state.NodeShape.Network = network
-		return nil
-	}
-
-	if legacy, err := compileNetwork(data, numDevices); err == nil && legacy.IBEnabled {
-		zap.L().Warn("the profile declares NIC slots; its infiniband block is ignored")
-	}
-	state.NodeShape.Network = legacyNetwork(&state.NICs)
+	state.NodeShape.Network = network
+	compileNICs(data, cfg, nodeName(state), state, retained)
 	return nil
 }
 
-// compileNICs resolves the profile document's NIC declaration for this node.
-// declared is false for a document that declares no NICs.
-func compileNICs(data []byte, cfg *engine.YAMLConfig, node string) (nicstate.NICs, bool, error) {
+// compileNICs resolves the profile document's NIC declaration for this node
+// into state.NICs. The node's whole PCI tree is checked together: its GPUs,
+// its NVSwitches and its NIC tree. A declaration that doesn't resolve fails
+// open: state.NICError says why, and failOpen decides the NICs.
+func compileNICs(data []byte, cfg *engine.YAMLConfig, node string, state *agent.State, retained *nicstate.NICs) {
+	gpus := nicGPUSlots(cfg)
 	doc, err := declaration.DecodeDocument(data)
-	if err != nil {
-		return nicstate.NICs{}, true, err
+	if err == nil && !doc.Declares() {
+		return
 	}
-	if !doc.Declares() {
-		return nicstate.NICs{}, false, nil
+	var nics *nicstate.NICs
+	if err == nil {
+		gpus, err = doc.GPUSlots(gpus)
 	}
-	gpus, err := doc.GPUSlots(nicGPUSlots(cfg))
-	if err != nil {
-		return nicstate.NICs{}, true, err
+	if err == nil {
+		nics, err = nicstate.Resolve(nicstate.Input{
+			Node:      nicstate.FileNode(node),
+			Topology:  &v1alpha1.SGPUTopology{RootPorts: doc.RootPorts, GPUSlots: gpus, NICs: doc.Slots},
+			Overrides: doc.Overrides,
+			RDMA:      doc.RDMA,
+			Profiles:  doc.Profiles,
+		})
 	}
-	nics, err := nicstate.Resolve(nicstate.Input{
-		Node:      nicstate.FileNode(node),
-		Topology:  &v1alpha1.SGPUTopology{RootPorts: doc.RootPorts, GPUSlots: gpus, NICs: doc.Slots},
-		Overrides: doc.Overrides,
-		RDMA:      doc.RDMA,
-		Profiles:  doc.Profiles,
-	})
-	if err != nil {
-		return nicstate.NICs{}, true, err
+	if err == nil {
+		err = checkUniqueAddresses(cfg, nics)
 	}
-	if err := checkUniqueAddresses(cfg, nics); err != nil {
-		return nicstate.NICs{}, true, err
+	if err == nil {
+		state.NICs = *nics
+		return
 	}
-	return *nics, true, nil
+	state.NICError = err.Error()
+	var rootPorts []v1alpha1.RootPort
+	if doc != nil {
+		rootPorts = doc.RootPorts
+	}
+	state.NICs, state.NICsKept = failOpen(cfg, gpus, rootPorts, retained)
+}
+
+// failOpen decides the NICs of a node whose NIC declaration doesn't resolve.
+// The node keeps the NICs it last accepted, if they still form a valid PCI
+// tree with its current GPUs and NVSwitches: every address unique, and every
+// GPU's parent a root port or switch port of the tree. Otherwise, and on a
+// node that never accepted one, it runs without NICs, and a GPU whose parent
+// was a NIC switch port is placed directly below its root port. gpus are the
+// node's GPU slots, with the parents the document gives when it decodes.
+func failOpen(cfg *engine.YAMLConfig, gpus []v1alpha1.GPUSlot, rootPorts []v1alpha1.RootPort,
+	retained *nicstate.NICs) (nicstate.NICs, bool) {
+	if retained != nil {
+		candidate := *retained
+		candidate.GPUs = stateGPUs(gpus, retained)
+		if checkUniqueAddresses(cfg, &candidate) == nil && parentsInTree(&candidate) {
+			return candidate, true
+		}
+	}
+	ports := make([]nicstate.RootPort, 0, len(rootPorts))
+	for _, rp := range rootPorts {
+		port := nicstate.RootPort{Address: rp.Address, RootComplex: rp.RootComplex}
+		if rp.ID != nil {
+			port.ID = &nicstate.PCIID{VendorID: rp.ID.VendorID, DeviceID: rp.ID.DeviceID}
+		}
+		ports = append(ports, port)
+	}
+	if len(ports) == 0 && retained != nil {
+		ports = retained.RootPorts
+	}
+	out := nicstate.NICs{RootPorts: ports, GPUs: stateGPUs(gpus, retained)}
+	for i, g := range out.GPUs {
+		out.GPUs[i].Parent = rootPortOf(g, ports)
+	}
+	return out, false
+}
+
+// stateGPUs are GPU slots as the NIC state holds them. A GPU the document
+// gave no parent, as when it doesn't decode, keeps the parent the retained
+// state gave it at the same address.
+func stateGPUs(slots []v1alpha1.GPUSlot, retained *nicstate.NICs) []nicstate.GPU {
+	out := make([]nicstate.GPU, 0, len(slots))
+	for _, s := range slots {
+		g := nicstate.GPU{Index: s.Index, Address: s.PCIAddress, RootComplex: s.RootComplex, NUMANode: s.NumaNode, Parent: s.Parent}
+		if g.Parent == "" && retained != nil {
+			for _, r := range retained.GPUs {
+				if r.Index == g.Index && r.Address == g.Address {
+					g.Parent = r.Parent
+				}
+			}
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+// parentsInTree reports whether every GPU's parent is a root port or a switch
+// port of the NIC state, in the GPU's root complex.
+func parentsInTree(n *nicstate.NICs) bool {
+	rootComplex := map[string]string{}
+	for _, rp := range n.RootPorts {
+		rootComplex[rp.Address] = rp.RootComplex
+	}
+	for _, b := range n.Bridges {
+		rootComplex[b.Address] = b.RootComplex
+	}
+	for _, g := range n.GPUs {
+		if rc, ok := rootComplex[g.Parent]; g.Parent != "" && (!ok || rc != g.RootComplex) {
+			return false
+		}
+	}
+	return true
+}
+
+// rootPortOf is the parent a GPU keeps without NICs: its own when that is a
+// root port, else the root port of its root complex, or none.
+func rootPortOf(g nicstate.GPU, ports []nicstate.RootPort) string {
+	for _, rp := range ports {
+		if rp.Address == g.Parent {
+			return g.Parent
+		}
+	}
+	for _, rp := range ports {
+		if rp.RootComplex == g.RootComplex {
+			return rp.Address
+		}
+	}
+	return ""
 }
 
 // checkUniqueAddresses rejects a PCI address two of the node's functions
@@ -155,24 +237,4 @@ func nicGPUSlots(cfg *engine.YAMLConfig) []v1alpha1.GPUSlot {
 		slots = append(slots, slot)
 	}
 	return slots
-}
-
-// legacyNetwork shows the node's RDMA devices through the ib simulator's
-// renderer for the legacy infiniband block, until the ib simulator renders
-// the NIC state itself (#1355).
-func legacyNetwork(nics *nicstate.NICs) agent.NetworkShape {
-	l, ok := nics.Legacy()
-	if !ok {
-		return agent.NetworkShape{}
-	}
-	ib := ibconfig.Infiniband{
-		Enabled:   true,
-		HCAType:   l.HCAType,
-		FWVersion: l.FirmwareVersion,
-		HWRev:     l.HWRev,
-		BoardID:   l.BoardID,
-		LinkLayer: l.LinkLayer,
-		RateGbps:  l.RateGbps,
-	}.Defaults()
-	return networkShape(ib, l.Count)
 }

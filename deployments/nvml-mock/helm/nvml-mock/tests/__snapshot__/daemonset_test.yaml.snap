@@ -1,6 +1,6 @@
 should match config checksum snapshot with vrnvl72 profile:
   1: |
-    7d8473a25d7460780d1bd9e0aad0d27114db4acf82e892cd07fe77330b8f0e10
+    05aa8b7b9d8d4bcfafb783ac3e43961d08d5e757d8a2e77a4a3511e2e6c0091e
 should match snapshot with all overrides:
   1: |
     apiVersion: apps/v1
@@ -716,7 +716,7 @@ should match snapshot with default values:
       template:
         metadata:
           annotations:
-            checksum/config: 194ce99a2c4fe62d34e4c7e831197aa208a3fb4be4b5b270119f76ad7130eedb
+            checksum/config: 73a74bf54d07599587ff3e57799208a001a91474dcfd6cf0dbb38e37ed8a42c9
             checksum/mig-profiles: fb2ebf8b158ede295783bcc2f137d194ef2e4f7648855ea626d419f41e62cf2d
             kubectl.kubernetes.io/default-container: node-agent
           labels:

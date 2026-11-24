@@ -26,8 +26,10 @@ type State struct {
 	IMEX       IMEXState
 	MIG        MIGState
 	// NICs is the node's resolved NIC state (MEP-0016): empty for a profile
-	// without NIC slots. When the NIC declaration is invalid, it is the state
-	// last resolved, or empty on a node that never resolved one.
+	// without NIC slots. It is reported, not rendered, until the ib simulator
+	// renders it (#1355); NodeShape.Network drives what the node shows. When
+	// the NIC declaration is invalid, it is the state last accepted, if that
+	// still fits the node's GPUs, or no NICs, with the GPUs and root ports.
 	NICs nicstate.NICs
 	// NICError says why the NIC declaration was ignored; empty when it
 	// resolved. A bad NIC declaration never stops the GPUs from rendering.
@@ -268,12 +270,6 @@ func placeDeclared(declared []RootComplex, active []string) ([]RootComplex, map[
 	}
 
 	return out, placed
-}
-
-// RDMAStack reports whether the node runs an RDMA stack: whether it has RDMA
-// devices, from its NIC slots or from the legacy infiniband block.
-func (s *State) RDMAStack() bool {
-	return len(s.NICs.Devices) > 0 || s.NodeShape.Network.IBEnabled
 }
 
 // HasPCITopology reports whether a PCI sysfs tree will be rendered for this

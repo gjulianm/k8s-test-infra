@@ -1,10 +1,10 @@
 # Copyright 2026 NVIDIA CORPORATION
 # SPDX-License-Identifier: Apache-2.0
 #
-# The mock InfiniBand stack follows the NIC slots (MEP-0016) as well as the
-# legacy infiniband block: a node whose slots select a configuration with RDMA
-# devices gets the full tier and the ibping Service.
-suite: InfiniBand gating by NIC slots
+# The mock InfiniBand stack follows the infiniband block alone until the ib
+# simulator renders the NIC state (#1355): NIC slots (MEP-0016) are resolved
+# and reported, but neither they nor NIC overrides change what a node shows.
+suite: InfiniBand gating ignores NIC slots
 templates:
   - templates/daemonset.yaml
   - templates/service-ibping.yaml
@@ -19,7 +19,7 @@ capabilities:
   majorVersion: "1"
   minorVersion: "28"
 tests:
-  - it: should run the full tier for slots with RDMA devices and no infiniband block
+  - it: should keep the sysfs tier for slots with RDMA devices and no infiniband block
     template: templates/daemonset.yaml
     set:
       gpu:
@@ -46,25 +46,25 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: MOCK_IB
-            value: "full"
+            value: "sysfs"
 
-  - it: should render the ibping Service for slots with RDMA devices
+  - it: should render no ibping Service for slots alone
     template: templates/service-ibping.yaml
     set:
       gpu:
         customConfig: *slotsOnly
     asserts:
       - hasDocuments:
-          count: 1
+          count: 0
 
-  - it: should keep the sysfs tier when the selected configuration has no RDMA device
+  - it: should keep the full tier of the infiniband block when an override selects a configuration without RDMA
     template: templates/daemonset.yaml
     set:
       gpu:
-        customConfig: *slotsOnly
+        profile: gb300
       nics:
         overrides:
-          - slots: [frontend0]
+          - slots: [nic0, nic1, nic2, nic3]
             profile: eth-only
         customProfiles:
           - apiVersion: mokka.nvidia.com/v1alpha1
@@ -79,10 +79,38 @@ tests:
               configurations:
                 - name: eth
                   functions:
-                    - {id: pf0, type: network, pciDevice: hostA, function: 0, class: "0x020000"}
+                    - {id: pf0, type: network, pciDevice: network, function: 0, class: "0x020000"}
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: MOCK_IB
-            value: "sysfs"
+            value: "full"
+
+  # The NIC declaration is checked before the gates are computed.
+  - it: should fail the gates' render on a custom profile whose default it doesn't define
+    template: templates/service-ibping.yaml
+    set:
+      gpu:
+        profile: gb300
+      nics:
+        overrides:
+          - slots: [frontend0]
+            profile: bf-oem
+        customProfiles:
+          - apiVersion: mokka.nvidia.com/v1alpha1
+            kind: SNICProfile
+            metadata:
+              name: bf-oem
+            spec:
+              identity: {model: BlueField}
+              functionTypes:
+                network: {vendorID: "15b3", deviceID: "a2dc", driver: mlx5_core}
+              defaultConfiguration: missing
+              configurations:
+                - name: eth
+                  functions:
+                    - {id: pf0, type: network, pciDevice: network, function: 0, class: "0x020000"}
+    asserts:
+      - failedTemplate:
+          errorMessage: "nics.customProfiles: bf-oem's defaultConfiguration \"missing\" is not one of its configurations: eth"

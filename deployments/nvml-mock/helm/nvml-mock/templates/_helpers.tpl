@@ -495,9 +495,13 @@ and key order) or round-trip it through fromYaml/toYaml for overlays.
 {{/*
 Return "true" when the rendered GPU config enables InfiniBand.
 The chart uses the same config content that is mounted into the pod, so built-in
-profiles and gpu.customConfig follow one source of truth.
+profiles and gpu.customConfig follow one source of truth. Only the infiniband
+block counts: NIC slots (MEP-0016) are resolved but not rendered until the ib
+simulator renders them (#1355). The NIC declaration is still checked first, so
+a mistake the chart can see fails the render before any gate is computed.
 */}}
 {{- define "nvml-mock.infinibandEnabled" -}}
+{{- $_ := include "nvml-mock.nodeConfig" . -}}
 {{- $cfg := fromYaml (include "nvml-mock.gpuConfig" .) -}}
 {{- if hasKey $cfg "Error" -}}
 {{- fail (printf "nvml-mock.infinibandEnabled: failed to parse GPU config: %s" (get $cfg "Error")) -}}
@@ -506,7 +510,7 @@ profiles and gpu.customConfig follow one source of truth.
 {{- if and (kindIs "map" $ib) (eq (toString (get $ib "enabled")) "true") -}}
 true
 {{- else -}}
-{{- include "nvml-mock.nicRDMA" . -}}
+false
 {{- end -}}
 {{- end }}
 
@@ -583,6 +587,14 @@ an SNICProfile object couldn't in control-plane mode.
 {{- if hasKey $profiles $p.metadata.name -}}
 {{- fail (printf "nics.customProfiles: %q is a NIC profile the chart ships; give the custom profile a name of its own" $p.metadata.name) -}}
 {{- end -}}
+{{- $configurations := list -}}
+{{- range $c := dig "spec" "configurations" list $p -}}
+{{- $configurations = append $configurations $c.name -}}
+{{- end -}}
+{{- $default := dig "spec" "defaultConfiguration" "" $p -}}
+{{- if not (has $default $configurations) -}}
+{{- fail (printf "nics.customProfiles: %s's defaultConfiguration %q is not one of its configurations: %s" $p.metadata.name $default (join ", " $configurations)) -}}
+{{- end -}}
 {{- $_ := set $profiles $p.metadata.name $p -}}
 {{- end -}}
 {{- toYaml $profiles -}}
@@ -627,44 +639,41 @@ it does.
 {{- end }}
 
 {{/*
-Return "true" when a NIC slot's selected configuration has RDMA devices, which
-is what the mock InfiniBand stack serves.
-*/}}
-{{- define "nvml-mock.nicRDMA" -}}
-{{- $rdma := false -}}
-{{- $available := fromYaml (include "nvml-mock.nicProfiles" .) -}}
-{{- range $s := get (fromYaml (include "nvml-mock.nicSelection" .)) "slots" | default list -}}
-{{- $p := get $available $s.profile | default dict -}}
-{{- $name := $s.configuration | default (dig "spec" "defaultConfiguration" "" $p) -}}
-{{- range $c := dig "spec" "configurations" list $p -}}
-{{- if and (eq $c.name $name) $c.rdmaDevices -}}
-{{- $rdma = true -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- $rdma -}}
-{{- end }}
-
-{{/*
 The node agent's config document: the GPU config, then the NIC part. The GPU
-config stays as written unless nics.slots replaces the profile's NIC tree: its
-slots, root ports and GPU parents, which name each other's addresses, so they
-are replaced together.
+config stays as written unless values change its NIC part: nics.slots
+replaces the profile's NIC tree, its slots, root ports and GPU parents, which
+name each other's addresses, so they are replaced together; nics.rdma is
+merged over the profile's software.rdma, field by field.
 */}}
 {{- define "nvml-mock.nodeConfig" -}}
 {{- $nics := .Values.nics | default dict -}}
 {{- if and (or $nics.rootPorts $nics.gpuParents) (not $nics.slots) -}}
 {{- fail "nics.rootPorts and nics.gpuParents place the root ports and GPUs for nics.slots; set nics.slots too, or leave them empty to keep the GPU profile's" -}}
 {{- end -}}
+{{- /* Converting the document to a map keeps the last of a repeated key, so a repeated top-level NIC key would be dropped silently. */ -}}
+{{- range $key := list "nics" "software" "nic_overrides" "nic_profiles" -}}
+{{- if gt (len (regexFindAll (printf "(?m)^%s:" $key) (include "nvml-mock.gpuConfig" $) -1)) 1 -}}
+{{- fail (printf "the GPU profile document repeats the top-level key %q; merge the two" $key) -}}
+{{- end -}}
+{{- end -}}
 {{- $nic := include "nvml-mock.nicConfig" . -}}
 {{- if not $nic -}}
 {{- include "nvml-mock.gpuConfig" . -}}
-{{- else if $nics.slots -}}
+{{- else if or $nics.slots $nics.rdma -}}
 {{- $cfg := fromYaml (include "nvml-mock.gpuConfig" .) -}}
+{{- if $nics.slots -}}
 {{- $tree := dict "slots" $nics.slots -}}
 {{- with $nics.rootPorts }}{{ $_ := set $tree "rootPorts" . }}{{ end -}}
 {{- with $nics.gpuParents }}{{ $_ := set $tree "gpuParents" . }}{{ end -}}
 {{- $_ := set $cfg "nics" $tree -}}
+{{- end -}}
+{{- if $nics.rdma -}}
+{{- $software := get $cfg "software" | default dict -}}
+{{- $rdma := deepCopy (get $software "rdma" | default dict) -}}
+{{- range $k, $v := $nics.rdma }}{{ $_ := set $rdma $k $v }}{{ end -}}
+{{- $_ := set $software "rdma" $rdma -}}
+{{- $_ := set $cfg "software" $software -}}
+{{- end -}}
 {{- toYaml (mergeOverwrite $cfg (fromYaml $nic)) -}}
 {{- else -}}
 {{- include "nvml-mock.gpuConfig" . | trimSuffix "\n" }}

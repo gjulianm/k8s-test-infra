@@ -4,6 +4,8 @@
 package source
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 
 	"go.uber.org/zap"
@@ -69,7 +71,50 @@ func compileNICs(data []byte, cfg *engine.YAMLConfig, node string) (nicstate.NIC
 	if err != nil {
 		return nicstate.NICs{}, true, err
 	}
+	if err := checkUniqueAddresses(cfg, nics); err != nil {
+		return nicstate.NICs{}, true, err
+	}
 	return *nics, true, nil
+}
+
+// checkUniqueAddresses rejects a PCI address two of the node's functions
+// claim, across its GPUs, its NVSwitches and its NIC tree: root ports, NIC
+// switch ports and NIC functions. The NVML engine compares GPUs with
+// NVSwitches and the NIC rules compare GPUs with the NIC tree; only the node
+// agent has all three. Switches count whether or not they are on the PCIe
+// bus, as they do in the engine's check.
+func checkUniqueAddresses(cfg *engine.YAMLConfig, nics *nicstate.NICs) error {
+	owners := map[string]string{}
+	var errs []error
+	claim := func(addr, owner string) {
+		addr = strings.ToLower(strings.TrimSpace(addr))
+		if addr == "" {
+			return
+		}
+		if prev, dup := owners[addr]; dup {
+			errs = append(errs, fmt.Errorf("PCI address %s is both %s and %s", addr, prev, owner))
+			return
+		}
+		owners[addr] = owner
+	}
+	for i := range declaredDeviceCount(*cfg) {
+		claim(buildDeviceSpec(i, cfg.DeviceDefaults, cfg.Devices).PCIBusID, fmt.Sprintf("GPU %d", i))
+	}
+	if cfg.NVLink != nil {
+		for i, sw := range cfg.NVLink.Switches {
+			claim(sw.BDF, fmt.Sprintf("NVSwitch %d", i))
+		}
+	}
+	for _, rp := range nics.RootPorts {
+		claim(rp.Address, "a root port")
+	}
+	for _, b := range nics.Bridges {
+		claim(b.Address, "a switch port of NIC slot "+b.Slot)
+	}
+	for _, f := range nics.Functions {
+		claim(f.Address, "a function of NIC slot "+f.Slot)
+	}
+	return errors.Join(errs...)
 }
 
 // nodeName is the coordinate a file-mode node's NIC identifiers come from.

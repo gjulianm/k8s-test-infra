@@ -273,7 +273,8 @@ slot naming an unknown NIC profile or configuration and on an override naming
 a slot the node doesn't have.
 
 A declaration the node agent still can't resolve, such as a PCI device placed
-outside its root complex or a ConfigMap edited by hand, doesn't stop the node:
+outside its root complex, a NIC on an address a GPU or NVSwitch already has,
+or a ConfigMap edited by hand, doesn't stop the node:
 it keeps the NICs it last resolved, or has none if it never resolved any, and
 its GPUs are simulated as usual. The agent logs the error, records it as a
 Warning Event on its pod (`NICDeclarationIgnored`), and `/readyz` names it

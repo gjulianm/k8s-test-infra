@@ -546,14 +546,17 @@ nvlink:
   # trays, reached over the NVLink cable cartridge, so the compute tray's PCIe
   # bus never sees them and `lspci` shows the GPUs alone. Contrast HGX A100 /
   # H100, whose baseboard switches are PCIe endpoints the node enumerates.
+  # Their addresses are ones no GPU or NIC function of the tray uses: the NIC
+  # slots below put nic0's switch and network function on 0000:01 to 0000:05,
+  # and the node agent rejects an address two of them claim.
   switches:
-    - bdf: "0000:01:00.0"
+    - bdf: "0000:c1:00.0"
       uuid: "NVSwitch-GB300-0000-0000-0000-000000000000"
-    - bdf: "0000:02:00.0"
+    - bdf: "0000:c2:00.0"
       uuid: "NVSwitch-GB300-0000-0000-0000-000000000001"
-    - bdf: "0000:03:00.0"
+    - bdf: "0000:c3:00.0"
       uuid: "NVSwitch-GB300-0000-0000-0000-000000000002"
-    - bdf: "0000:04:00.0"
+    - bdf: "0000:c4:00.0"
       uuid: "NVSwitch-GB300-0000-0000-0000-000000000003"
 
 # =============================================================================

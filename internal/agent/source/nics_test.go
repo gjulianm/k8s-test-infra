@@ -336,3 +336,36 @@ func TestFileModeCustomNICProfile(t *testing.T) {
 		})
 	}
 }
+
+// TestAddressesAreUniqueAcrossGPUsSwitchesAndNICs checks the one check that
+// sees every PCI address of a node: an NVSwitch on a NIC function's or a NIC
+// switch port's address ignores the NIC declaration, which the engine's check
+// of GPUs and switches and the NIC rules' check of GPUs and NICs both miss.
+func TestAddressesAreUniqueAcrossGPUsSwitchesAndNICs(t *testing.T) {
+	t.Setenv("NODE_NAME", "node-a")
+	for _, c := range []struct{ from, to, want string }{
+		{`bdf: "0000:c3:00.0"`, `bdf: "0000:03:00.0"`, "PCI address 0000:03:00.0 is both NVSwitch 2 and a function of NIC slot nic0"},
+		{`bdf: "0000:c1:00.0"`, `bdf: "0000:01:00.0"`, "PCI address 0000:01:00.0 is both NVSwitch 0 and a switch port of NIC slot nic0"},
+	} {
+		doc := bytes.Replace(assembledDocument(t, "gb300", "[]"), []byte(c.from), []byte(c.to), 1)
+		state, err := compileState(doc, filepath.Join(chartDir, "profiles", "gb300.yaml"))
+		require.NoError(t, err, "the engine's own check passes: no GPU shares the address")
+		require.Contains(t, state.NICError, c.want)
+		require.True(t, state.NICs.Empty())
+	}
+}
+
+// TestShippedProfilesHaveUniqueAddresses compiles every shipped GPU profile
+// and finds no PCI address claimed twice by a GPU, an NVSwitch or a NIC.
+func TestShippedProfilesHaveUniqueAddresses(t *testing.T) {
+	t.Setenv("NODE_NAME", "node-a")
+	paths, err := filepath.Glob(filepath.Join(chartDir, "profiles", "*.yaml"))
+	require.NoError(t, err)
+	require.NotEmpty(t, paths)
+	for _, path := range paths {
+		name := strings.TrimSuffix(filepath.Base(path), ".yaml")
+		state, err := compileState(assembledDocument(t, name, "[]"), path)
+		require.NoError(t, err, name)
+		require.Empty(t, state.NICError, name)
+	}
+}

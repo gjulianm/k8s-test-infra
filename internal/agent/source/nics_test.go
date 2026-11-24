@@ -5,7 +5,9 @@ package source
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -245,5 +247,71 @@ func TestShippedSlotsNameShippedProfiles(t *testing.T) {
 			_, err := os.Stat(filepath.Join(chartDir, "nics", s.Profile+".yaml"))
 			require.NoError(t, err, "%s: slot %s", path, s.Slot)
 		}
+	}
+}
+
+// TestFileModeCustomNICProfile checks that a NIC profile from values, such as
+// an OEM variant of a shipped card with its own part number and board ID, is
+// selected for a slot and resolves like a shipped one.
+func TestFileModeCustomNICProfile(t *testing.T) {
+	t.Setenv("NODE_NAME", "node-a")
+	data, err := os.ReadFile(filepath.Join(chartDir, "nics", "bf3-b3240.yaml"))
+	require.NoError(t, err)
+	var custom map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &custom))
+	custom["metadata"] = map[string]any{"name": "bf3-oem"}
+	identity := custom["spec"].(map[string]any)["identity"].(map[string]any)
+	identity["partNumber"], identity["boardID"] = "OEM-9D3B6-0001", "OEM_0000000001"
+	customJSON, err := json.Marshal(custom)
+	require.NoError(t, err)
+
+	const overrides = "[{slots: [frontend0], profile: bf3-oem}]"
+	values, err := yaml.Marshal(map[string]any{"nics": map[string]any{
+		"customProfiles": []any{custom},
+		"overrides":      []any{map[string]any{"slots": []string{"frontend0"}, "profile": "bf3-oem"}},
+	}})
+	require.NoError(t, err)
+	valuesPath := filepath.Join(t.TempDir(), "values.yaml")
+	require.NoError(t, os.WriteFile(valuesPath, values, 0o600))
+
+	builtIn := resolvedFixture(t, "gb300-nvl72", "node-a", "[]")
+	for source, doc := range map[string]func() []byte{
+		"assembled": func() []byte {
+			return append(assembledDocument(t, "gb300", overrides), fmt.Sprintf("- %s\n", customJSON)...)
+		},
+		"helm": func() []byte { return helmDocument(t, "--set", "gpu.profile=gb300", "--values", valuesPath) },
+	} {
+		t.Run(source, func(t *testing.T) {
+			state, err := compileState(doc(), filepath.Join(chartDir, "profiles", "gb300.yaml"))
+			require.NoError(t, err)
+			require.Empty(t, state.NICError)
+
+			i := slices.IndexFunc(state.NICs.Instances, func(in nicstate.Instance) bool { return in.Slot == "frontend0" })
+			require.GreaterOrEqual(t, i, 0)
+			require.Equal(t, "bf3-oem", state.NICs.Instances[i].Profile)
+			require.Equal(t, "OEM_0000000001", state.NICs.Instances[i].BoardID)
+
+			require.Len(t, state.NICs.Functions, len(builtIn.Functions))
+			for i, f := range state.NICs.Functions {
+				want := builtIn.Functions[i]
+				if f.Slot == "frontend0" {
+					require.Equal(t, "OEM-9D3B6-0001", f.VPD["PN"], f.Address)
+					want.VPD = maps.Clone(want.VPD)
+					want.VPD["PN"] = f.VPD["PN"]
+				}
+				require.Equal(t, want, f, "only the part number differs from the shipped card")
+			}
+			require.Len(t, state.NICs.Devices, len(builtIn.Devices))
+			for i, d := range state.NICs.Devices {
+				want := builtIn.Devices[i]
+				if d.Slot == "frontend0" {
+					require.Equal(t, "OEM_0000000001", d.BoardID)
+					require.Equal(t, "OEM_0000000001", d.Attributes["board_id"])
+					want.Attributes = maps.Clone(want.Attributes)
+					want.BoardID, want.Attributes["board_id"] = d.BoardID, d.Attributes["board_id"]
+				}
+				require.Equal(t, want, d, "identifiers follow the slot, not the profile's name")
+			}
+		})
 	}
 }

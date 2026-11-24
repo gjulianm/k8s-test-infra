@@ -593,25 +593,6 @@ nvlink:
       uuid: "NVSwitch-VR-0000-0000-0000-000000000003"
 
 # =============================================================================
-# Scale-out network - 12 RDMA devices per tray, all RoCE: 8 ConnectX-9 ports
-# at 200 Gb/s and 4 BlueField-4 ports at 400 Gb/s. A profile has one NIC
-# type, so all 12 are modelled as ConnectX-9.
-# =============================================================================
-infiniband:
-  enabled: true
-  hca_type: "MT4133"                # ConnectX-9
-  fw_version: "82.48.4222"
-  hw_rev: "0"                       # sysfs hw_rev, as ibstat prints it (ibv_devinfo shows 0x0)
-  board_id: "MT_0000001658"
-  link_layer: "Ethernet"
-  rate_gbps: 200
-  port_state: "ACTIVE"
-  phys_state: "LinkUp"
-  hcas_per_gpu: 3
-  guid_prefix: "9b88c2:0301:ce"
-  node_desc_template: "{node_name} mlx5_{idx}"
-
-# =============================================================================
 # PCIe topology: every GPU has its own host bridge, two per Vera NUMA node.
 # =============================================================================
 pcie_topology:
@@ -632,3 +613,153 @@ pcie_topology:
       numa_node: 1
       devices:
         - "000A:E1:00.0"
+
+# =============================================================================
+# NICs (MEP-0016): four ConnectX-9 NICs and a BlueField-4 with two host
+# links, as captured on a VR NVL72 tray (tests/hardware-captures/vr-nvl72).
+# Each slot names a NIC profile in the chart's nics/ directory and places its
+# PCI devices; the same slots are in
+# internal/nic/testdata/rackprofiles/vr-nvl72.yaml, and a test keeps the two
+# equal.
+# =============================================================================
+# The node image's RDMA stack: whether ib_umad and ib_ipoib load, and the
+# version the NIC driver module reports.
+software:
+  rdma: {umad: false, ipoib: false}
+nics:
+  slots:
+    - slot: nic0
+      profile: cx9-vr
+      gpus: [0, 1]
+      devices:
+        network:
+          rootComplex: pci0001:00
+          rootPort: "0001:00:00.0"
+          rootPortID: {vendorID: "10de", deviceID: "2f95"}
+          # The NIC's own PCIe switch; an NVMe drive sits behind 05:04.0.
+          bridges:
+            - {address: "0001:01:00.0", parent: "0001:00:00.0"}
+            - {address: "0001:02:00.0", parent: "0001:01:00.0"}
+            - {address: "0001:02:01.0", parent: "0001:01:00.0"}
+            - {address: "0001:04:00.0", parent: "0001:02:01.0"}
+            - {address: "0001:05:04.0", parent: "0001:04:00.0"}
+          address: "0001:03:00"
+          parent: "0001:02:00.0"
+          numaNode: 0
+    - slot: nic1
+      profile: cx9-vr
+      gpus: [0, 1]
+      devices:
+        network:
+          rootComplex: pci0003:00
+          rootPort: "0003:00:00.0"
+          rootPortID: {vendorID: "10de", deviceID: "2f95"}
+          address: "0003:01:00"
+          parent: "0003:00:00.0"
+          numaNode: 0
+    - slot: nic2
+      profile: cx9-vr
+      gpus: [0, 1]
+      devices:
+        network:
+          rootComplex: pci0004:00
+          rootPort: "0004:00:00.0"
+          rootPortID: {vendorID: "10de", deviceID: "2f95"}
+          # The NIC's own PCIe switch; an NVMe drive sits behind 05:04.0.
+          bridges:
+            - {address: "0004:01:00.0", parent: "0004:00:00.0"}
+            - {address: "0004:02:00.0", parent: "0004:01:00.0"}
+            - {address: "0004:02:01.0", parent: "0004:01:00.0"}
+            - {address: "0004:04:00.0", parent: "0004:02:01.0"}
+            - {address: "0004:05:04.0", parent: "0004:04:00.0"}
+          address: "0004:03:00"
+          parent: "0004:02:00.0"
+          numaNode: 0
+    - slot: nic3
+      profile: cx9-vr
+      gpus: [0, 1]
+      devices:
+        network:
+          rootComplex: pci0006:00
+          rootPort: "0006:00:00.0"
+          rootPortID: {vendorID: "10de", deviceID: "2f95"}
+          address: "0006:01:00"
+          parent: "0006:00:00.0"
+          numaNode: 0
+    - slot: nic4
+      profile: cx9-vr
+      gpus: [2, 3]
+      devices:
+        network:
+          rootComplex: pci0009:00
+          rootPort: "0009:00:00.0"
+          rootPortID: {vendorID: "10de", deviceID: "2f95"}
+          # The NIC's own PCIe switch; an NVMe drive sits behind 05:04.0.
+          bridges:
+            - {address: "0009:01:00.0", parent: "0009:00:00.0"}
+            - {address: "0009:02:00.0", parent: "0009:01:00.0"}
+            - {address: "0009:02:01.0", parent: "0009:01:00.0"}
+            - {address: "0009:04:00.0", parent: "0009:02:01.0"}
+            - {address: "0009:05:04.0", parent: "0009:04:00.0"}
+          address: "0009:03:00"
+          parent: "0009:02:00.0"
+          numaNode: 1
+    - slot: nic5
+      profile: cx9-vr
+      gpus: [2, 3]
+      devices:
+        network:
+          rootComplex: pci000b:00
+          rootPort: "000b:00:00.0"
+          rootPortID: {vendorID: "10de", deviceID: "2f95"}
+          address: "000b:01:00"
+          parent: "000b:00:00.0"
+          numaNode: 1
+    - slot: nic6
+      profile: cx9-vr
+      gpus: [2, 3]
+      devices:
+        network:
+          rootComplex: pci000c:00
+          rootPort: "000c:00:00.0"
+          rootPortID: {vendorID: "10de", deviceID: "2f95"}
+          # The NIC's own PCIe switch; an NVMe drive sits behind 05:04.0.
+          bridges:
+            - {address: "000c:01:00.0", parent: "000c:00:00.0"}
+            - {address: "000c:02:00.0", parent: "000c:01:00.0"}
+            - {address: "000c:02:01.0", parent: "000c:01:00.0"}
+            - {address: "000c:04:00.0", parent: "000c:02:01.0"}
+            - {address: "000c:05:04.0", parent: "000c:04:00.0"}
+          address: "000c:03:00"
+          parent: "000c:02:00.0"
+          numaNode: 1
+    - slot: nic7
+      profile: cx9-vr
+      gpus: [2, 3]
+      devices:
+        network:
+          rootComplex: pci000e:00
+          rootPort: "000e:00:00.0"
+          rootPortID: {vendorID: "10de", deviceID: "2f95"}
+          address: "000e:01:00"
+          parent: "000e:00:00.0"
+          numaNode: 1
+    - slot: frontend0
+      profile: bf4-vr
+      # One ASIC; its system image GUID is the node GUID of host link B's p0 PF.
+      systemImageGUID: rdma-b0
+      devices:
+        hostA:
+          rootComplex: pci0005:40
+          rootPort: "0005:40:00.0"
+          rootPortID: {vendorID: "10de", deviceID: "2f96"}
+          address: "0005:41:00"
+          parent: "0005:40:00.0"
+          numaNode: 0
+        hostB:
+          rootComplex: pci000d:40
+          rootPort: "000d:40:00.0"
+          rootPortID: {vendorID: "10de", deviceID: "2f96"}
+          address: "000d:41:00"
+          parent: "000d:40:00.0"
+          numaNode: 1

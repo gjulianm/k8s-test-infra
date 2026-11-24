@@ -1,0 +1,170 @@
+# Copyright 2026 NVIDIA CORPORATION
+# SPDX-License-Identifier: Apache-2.0
+#
+# NIC slots (MEP-0016) in the node agent's config document: the chart appends
+# the NIC profiles the slots name once nics.overrides apply, and the overrides.
+suite: NIC declaration in the config document
+templates:
+  - templates/configmap.yaml
+# Render against a fixed chart version so releasing a new chart never
+# rewrites expectations or snapshots here.
+chart:
+  version: 0.0.0-dev
+  appVersion: 0.0.0-dev
+tests:
+  - it: should append exactly the NIC profiles gb300's slots name
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^nic_overrides: \[\]$'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: cx8-c8280z$'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: bf3-b3240$'
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: (bf4-vr|cx7-hhhl|cx8-aws-vf|cx9-vr|efa-c5n)$'
+      # The GPU profile stays as written, comments included.
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^# Mock NVML Configuration: GB300'
+
+  - it: should append exactly the NIC profiles vrnvl72's slots name
+    set:
+      gpu:
+        profile: vrnvl72
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: cx9-vr$'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: bf4-vr$'
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: (bf3-b3240|cx7-hhhl|cx8-aws-vf|cx8-c8280z|efa-c5n)$'
+
+  - it: should append nothing for a profile without NIC slots
+    set:
+      gpu:
+        profile: a100
+    asserts:
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^nic_(profiles|overrides):'
+
+  - it: should carry the overrides
+    set:
+      nics:
+        overrides:
+          - slots: [nic0, nic1, nic2, nic3]
+            configuration: eth-multiplane
+            firmwareVersion: "40.48.1102"
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^nic_overrides:\n- configuration: eth-multiplane\n  firmwareVersion: 40\.48\.1102\n  slots:\n  - nic0'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: cx8-c8280z$'
+
+  - it: should name the profile an override selects, and drop one no slot uses any more
+    set:
+      nics:
+        overrides:
+          - slots: [frontend0]
+            profile: cx7-hhhl
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: cx7-hhhl$'
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: bf3-b3240$'
+
+  - it: should fail on an override naming an unknown NIC profile, listing the available ones
+    set:
+      nics:
+        overrides:
+          - slots: [nic0]
+            profile: cx10
+    asserts:
+      - failedTemplate:
+          errorMessage: 'NIC slot nic0 names unknown NIC profile "cx10". Available NIC profiles: bf3-b3240, bf4-vr, cx7-hhhl, cx8-aws-vf, cx8-c8280z, cx9-vr, efa-c5n. Or add it to nics.customProfiles.'
+
+  - it: should use a custom NIC profile a slot names
+    set:
+      nics:
+        overrides:
+          - slots: [frontend0]
+            profile: cx7-oem
+        customProfiles:
+          - apiVersion: mokka.nvidia.com/v1alpha1
+            kind: SNICProfile
+            metadata:
+              name: cx7-oem
+            spec:
+              identity: {model: ConnectX-7}
+              functionTypes:
+                network: {vendorID: "15b3", deviceID: "1021", driver: mlx5_core}
+              defaultConfiguration: eth
+              configurations:
+                - name: eth
+                  functions:
+                    - {id: pf0, type: network, pciDevice: host, function: 0, class: "0x020000"}
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: cx7-oem$'
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: bf3-b3240$'
+
+  - it: should refuse a custom NIC profile that reuses a shipped name
+    set:
+      nics:
+        customProfiles:
+          - apiVersion: mokka.nvidia.com/v1alpha1
+            kind: SNICProfile
+            metadata:
+              name: cx8-c8280z
+            spec: {}
+    asserts:
+      - failedTemplate:
+          errorMessage: 'nics.customProfiles: "cx8-c8280z" is a NIC profile the chart ships; give the custom profile a name of its own'
+
+  - it: should refuse overrides on a node without NIC slots
+    set:
+      gpu:
+        profile: a100
+      nics:
+        overrides:
+          - slots: [nic0]
+            configuration: eth-multiplane
+    asserts:
+      - failedTemplate:
+          errorMessage: 'nics.overrides is set, but the node has no NIC slots: the GPU profile declares none and nics.slots is empty'
+
+  - it: should replace the GPU profile's slots with nics.slots
+    set:
+      gpu:
+        profile: a100
+      nics:
+        slots:
+          - slot: frontend0
+            profile: cx7-hhhl
+            devices:
+              hostA: {rootComplex: pci0007:00, rootPort: "0007:00:00.0", address: "0007:01:00", parent: "0007:00:00.0", numaNode: 0}
+              hostB: {rootComplex: pci0017:00, rootPort: "0017:00:00.0", address: "0017:01:00", parent: "0017:00:00.0", numaNode: 1}
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^nics:\n  slots:\n  - devices:'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: cx7-hhhl$'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'NVIDIA A100'

@@ -506,7 +506,133 @@ profiles and gpu.customConfig follow one source of truth.
 {{- if and (kindIs "map" $ib) (eq (toString (get $ib "enabled")) "true") -}}
 true
 {{- else -}}
-false
+{{- include "nvml-mock.nicRDMA" . -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The node's NIC slots (MEP-0016), as YAML under "slots": nics.slots from values
+when set, otherwise the GPU profile's.
+*/}}
+{{- define "nvml-mock.nicSlots" -}}
+{{- if .Values.nics.slots -}}
+{{- toYaml (dict "slots" .Values.nics.slots) -}}
+{{- else -}}
+{{- $cfg := fromYaml (include "nvml-mock.gpuConfig" .) -}}
+{{- if hasKey $cfg "Error" -}}
+{{- fail (printf "nvml-mock.nicSlots: failed to parse GPU config: %s" (get $cfg "Error")) -}}
+{{- end -}}
+{{- toYaml (dict "slots" (dig "nics" "slots" list $cfg)) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Each NIC slot's profile and configuration once nics.overrides apply, as YAML
+under "slots". The node agent applies the overrides the same way: in order, a
+later one winning, and a new profile dropping the slot's configuration, whose
+name belongs to the old profile.
+*/}}
+{{- define "nvml-mock.nicSelection" -}}
+{{- $selected := list -}}
+{{- range $s := get (fromYaml (include "nvml-mock.nicSlots" .)) "slots" | default list -}}
+{{- $sel := dict "slot" $s.slot "profile" $s.profile "configuration" ($s.configuration | default "") -}}
+{{- range $o := $.Values.nics.overrides -}}
+{{- if has $s.slot ($o.slots | default list) -}}
+{{- if and $o.profile (ne $o.profile (get $sel "profile")) -}}
+{{- $_ := set $sel "profile" $o.profile -}}
+{{- $_ := set $sel "configuration" "" -}}
+{{- end -}}
+{{- if $o.configuration -}}
+{{- $_ := set $sel "configuration" $o.configuration -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $selected = append $selected $sel -}}
+{{- end -}}
+{{- toYaml (dict "slots" $selected) -}}
+{{- end }}
+
+{{/*
+Every NIC profile a slot may name, as YAML keyed by name: the chart's nics/
+files and nics.customProfiles. A custom profile can't reuse a shipped name, as
+an SNICProfile object couldn't in control-plane mode.
+*/}}
+{{- define "nvml-mock.nicProfiles" -}}
+{{- $profiles := dict -}}
+{{- range $path, $_ := .Files.Glob "nics/*.yaml" -}}
+{{- $p := $.Files.Get $path | fromYaml -}}
+{{- $_ := set $profiles $p.metadata.name $p -}}
+{{- end -}}
+{{- range $p := .Values.nics.customProfiles -}}
+{{- if hasKey $profiles $p.metadata.name -}}
+{{- fail (printf "nics.customProfiles: %q is a NIC profile the chart ships; give the custom profile a name of its own" $p.metadata.name) -}}
+{{- end -}}
+{{- $_ := set $profiles $p.metadata.name $p -}}
+{{- end -}}
+{{- toYaml $profiles -}}
+{{- end }}
+
+{{/*
+The NIC part of the node agent's config document, as YAML: nic_profiles, the
+NIC profiles the slots name once the overrides apply, and nic_overrides. Empty
+for a node without NIC slots. A slot naming a profile the chart doesn't have
+fails the render with the ones it does.
+*/}}
+{{- define "nvml-mock.nicConfig" -}}
+{{- $slots := get (fromYaml (include "nvml-mock.nicSelection" .)) "slots" | default list -}}
+{{- if $slots -}}
+{{- $available := fromYaml (include "nvml-mock.nicProfiles" .) -}}
+{{- $names := list -}}
+{{- range $s := $slots -}}
+{{- if not (hasKey $available $s.profile) -}}
+{{- fail (printf "NIC slot %s names unknown NIC profile %q. Available NIC profiles: %s. Or add it to nics.customProfiles." $s.slot $s.profile (join ", " (keys $available | sortAlpha))) -}}
+{{- end -}}
+{{- $names = append $names $s.profile -}}
+{{- end -}}
+{{- $profiles := list -}}
+{{- range $name := $names | uniq | sortAlpha -}}
+{{- $profiles = append $profiles (get $available $name) -}}
+{{- end -}}
+{{- toYaml (dict "nic_profiles" $profiles "nic_overrides" (.Values.nics.overrides | default list)) -}}
+{{- else if .Values.nics.overrides -}}
+{{- fail "nics.overrides is set, but the node has no NIC slots: the GPU profile declares none and nics.slots is empty" -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Return "true" when a NIC slot's selected configuration has RDMA devices, which
+is what the mock InfiniBand stack serves.
+*/}}
+{{- define "nvml-mock.nicRDMA" -}}
+{{- $rdma := false -}}
+{{- $available := fromYaml (include "nvml-mock.nicProfiles" .) -}}
+{{- range $s := get (fromYaml (include "nvml-mock.nicSelection" .)) "slots" | default list -}}
+{{- $p := get $available $s.profile | default dict -}}
+{{- $name := $s.configuration | default (dig "spec" "defaultConfiguration" "" $p) -}}
+{{- range $c := dig "spec" "configurations" list $p -}}
+{{- if and (eq $c.name $name) $c.rdmaDevices -}}
+{{- $rdma = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $rdma -}}
+{{- end }}
+
+{{/*
+The node agent's config document: the GPU config, then the NIC part. The GPU
+config stays as written unless nics.slots replaces the profile's slots.
+*/}}
+{{- define "nvml-mock.nodeConfig" -}}
+{{- $nic := include "nvml-mock.nicConfig" . -}}
+{{- if not $nic -}}
+{{- include "nvml-mock.gpuConfig" . -}}
+{{- else if .Values.nics.slots -}}
+{{- $cfg := fromYaml (include "nvml-mock.gpuConfig" .) -}}
+{{- $_ := set $cfg "nics" (mergeOverwrite (get $cfg "nics" | default dict) (dict "slots" .Values.nics.slots)) -}}
+{{- toYaml (mergeOverwrite $cfg (fromYaml $nic)) -}}
+{{- else -}}
+{{- include "nvml-mock.gpuConfig" . | trimSuffix "\n" }}
+{{ $nic }}
 {{- end -}}
 {{- end }}
 

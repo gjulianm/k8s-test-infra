@@ -644,3 +644,30 @@ func TestRequeueRestagesTheLatestState(t *testing.T) {
 	cancel()
 	require.NoError(t, <-done)
 }
+
+// A NIC declaration the source couldn't resolve degrades the node: readiness
+// stays up, because the GPUs still serve, and names why the NICs are missing.
+// The next state that resolves clears it.
+func TestReadinessReportsAnIgnoredNICDeclaration(t *testing.T) {
+	t.Parallel()
+
+	updates := make(chan Update, 2)
+	updates <- Update{State: &State{NICError: `slot nic0: profile cx8-c8280z has no configuration "eth"`}, At: time.Now()}
+	a := New(Config{Simulators: []Simulator{readySim{"gpudriver", true}}, Source: &chanSource{ch: updates}, Log: zap.NewNop()})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	require.Eventually(t, func() bool { return a.Staged().OK }, time.Second, time.Millisecond)
+	probe := a.Readiness()
+	require.True(t, probe.OK)
+	require.True(t, probe.Components["nics"].OK)
+	require.Equal(t, `NIC declaration ignored: slot nic0: profile cx8-c8280z has no configuration "eth"`,
+		probe.Components["nics"].Reason)
+
+	updates <- Update{State: &State{}, At: time.Now()}
+	require.Eventually(t, func() bool { _, ok := a.Readiness().Components["nics"]; return !ok }, time.Second, time.Millisecond)
+
+	cancel()
+	require.NoError(t, <-done)
+}

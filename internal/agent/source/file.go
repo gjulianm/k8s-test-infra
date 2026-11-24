@@ -403,11 +403,9 @@ func compileState(data []byte, configPath string) (*agent.State, error) {
 	// starts the daemon, so it is the one signal that both exist on this node.
 	state.Fabric.ManagerStateDir = strings.TrimSpace(os.Getenv(engine.EnvFabricStateDir))
 
-	network, err := compileNetwork(data, numDevices)
-	if err != nil {
+	if err := compileNetworking(data, &cfg, state, numDevices); err != nil {
 		return nil, err
 	}
-	state.NodeShape.Network = network
 
 	state.IMEX = compileIMEX(cfg.NVLink)
 
@@ -459,13 +457,7 @@ const defaultCapsMajor = 236
 // bootstrap shim — runtime overrides should flow through a dedicated Runtime
 // state populated by MEP-0001 CP and nvml-mock-ctl, not via env vars here.
 func resolveDeviceCount(cfg engine.YAMLConfig) int {
-	n := len(cfg.Devices)
-	if n == 0 {
-		n = 8
-	}
-	if cfg.System.NumDevices > 0 {
-		n = cfg.System.NumDevices
-	}
+	n := declaredDeviceCount(cfg)
 	if v, err := strconv.Atoi(os.Getenv("GPU_COUNT")); err == nil && v > 0 {
 		if v > n {
 			// Silently capping would leave an operator who asked for more GPUs
@@ -475,6 +467,19 @@ func resolveDeviceCount(cfg engine.YAMLConfig) int {
 		} else {
 			n = v
 		}
+	}
+	return n
+}
+
+// declaredDeviceCount is the GPU count the profile declares, before GPU_COUNT
+// trims it.
+func declaredDeviceCount(cfg engine.YAMLConfig) int {
+	n := len(cfg.Devices)
+	if n == 0 {
+		n = 8
+	}
+	if cfg.System.NumDevices > 0 {
+		n = cfg.System.NumDevices
 	}
 	return n
 }
@@ -590,6 +595,12 @@ func compileNetwork(data []byte, numGPUs int) (agent.NetworkShape, error) {
 		hcaCount = numGPUs * ib.HCAsPerGPU
 	}
 
+	return networkShape(ib, hcaCount), nil
+}
+
+// networkShape is the ib simulator's view of hcaCount HCAs described by an
+// infiniband block with its defaults resolved.
+func networkShape(ib ibconfig.Infiniband, hcaCount int) agent.NetworkShape {
 	return agent.NetworkShape{
 		IBEnabled:        true,
 		HCACount:         hcaCount,
@@ -603,5 +614,5 @@ func compileNetwork(data []byte, numGPUs int) (agent.NetworkShape, error) {
 		PortState:        ib.PortState,
 		PhysState:        ib.PhysState,
 		GUIDPrefix:       ib.GUIDPrefix,
-	}, nil
+	}
 }

@@ -36,6 +36,7 @@ type Agent struct {
 	live             atomic.Pointer[health.Probe] // last Stage wave outcome, served on /healthz
 	staged           atomic.Bool                  // latest Stage wave completed; false while restaging and during teardown
 	applied          atomic.Bool                  // an Apply wave has returned, successfully or not
+	nicError         atomic.Pointer[string]       // why the latest state's NIC declaration was ignored, if it was
 
 	// Daemons launch into this group from reconcile but bind to supervisorCtx,
 	// so they outlive the reconcile that started them.
@@ -114,6 +115,11 @@ func (a *Agent) Readiness() health.Probe {
 			probe.OK = false
 		}
 		probe.Components[sim.Name()] = health.Probe{OK: ready}
+	}
+	// A bad NIC declaration degrades the node rather than failing it: its GPUs
+	// still serve, so readiness stays up and says why the NICs are missing.
+	if reason := a.nicError.Load(); reason != nil && *reason != "" {
+		probe.Components["nics"] = health.Probe{OK: true, Reason: "NIC declaration ignored: " + *reason}
 	}
 	return probe
 }
@@ -237,6 +243,7 @@ func (a *Agent) requeues(ctx context.Context) <-chan struct{} {
 // Stage holds the staging lock while replacing the tree NRI injects,
 // while the daemons and Apply publish nothing NRI reads when it decides.
 func (a *Agent) reconcile(ctx context.Context, state *State) error {
+	a.nicError.Store(&state.NICError)
 	if err := a.withStagingLock(ctx, func() error {
 		return a.stage(ctx, state)
 	}); err != nil {

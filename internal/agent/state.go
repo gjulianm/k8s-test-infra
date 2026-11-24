@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/migcaps"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
 // State is the compiled desired simulation state the agent reconciles toward.
@@ -24,6 +25,12 @@ type State struct {
 	Fabric     FabricState
 	IMEX       IMEXState
 	MIG        MIGState
+	// NICs is the node's resolved NIC state (MEP-0016): empty for a profile
+	// without NIC slots, and for one whose NIC declaration is invalid.
+	NICs nicstate.NICs
+	// NICError says why the NIC declaration was ignored; empty when it
+	// resolved. A bad NIC declaration never stops the GPUs from rendering.
+	NICError string
 	// ConfigRaw holds the raw YAML profile bytes so gpudriver can write the
 	// engine config without re-deriving it from the narrower State fields.
 	// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): replace with Profile/Runtime *config.YAMLConfig split — Profile carries
@@ -257,6 +264,12 @@ func placeDeclared(declared []RootComplex, active []string) ([]RootComplex, map[
 	}
 
 	return out, placed
+}
+
+// RDMAStack reports whether the node runs an RDMA stack: whether it has RDMA
+// devices, from its NIC slots or from the legacy infiniband block.
+func (s *State) RDMAStack() bool {
+	return len(s.NICs.Devices) > 0 || s.NodeShape.Network.IBEnabled
 }
 
 // HasPCITopology reports whether a PCI sysfs tree will be rendered for this

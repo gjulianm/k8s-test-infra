@@ -12,7 +12,9 @@
 // can never disagree with what was rendered onto the node:
 //
 //   - ExpectedGPUs  = len(devices)                         (nvml-mock.gpuCount)
-//   - ExpectedHCAs  = infiniband.enabled ? GPUs*hcas_per_gpu : 0
+//   - ExpectedHCAs  = infiniband.enabled ? GPUs*hcas_per_gpu : 0, or, for a
+//     profile with NIC slots, the RDMA devices the node agent shows through
+//     the legacy ib renderer (nicstate.NICs.Legacy)
 //   - ExpectedNV    = len(nvlink.switches) > 0 ? links_per_gpu : 0
 //   - FabricMgr     = len(nvlink.switches) > 0 || device_defaults.fabric.state == "auto"
 //   - ExpectedPCIBridges = nvlink.switches carrying a device_id
@@ -35,7 +37,10 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/gpuarch"
+	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
 // KnownProfiles is the full set of chart profiles shipped in the repo. The
@@ -193,6 +198,7 @@ type Profile struct {
 	gpuCount    int
 	ibEnabled   bool
 	hcasPerGPU  int
+	hcaCount    int // set for a profile with NIC slots, instead of hcasPerGPU
 	roce        bool
 	linksPerGPU int
 	hasSwitches bool
@@ -346,14 +352,81 @@ func Load(profilesDir, name string) (Profile, error) {
 		p.pciRoots = 1
 	}
 	p.pciAddrs, p.gpuNUMA = pciLocality(raw)
+	if err := p.applyNetwork(profilesDir, data, raw); err != nil {
+		return Profile{}, fmt.Errorf("profile %q: %w", path, err)
+	}
+	return p, nil
+}
+
+// applyNetwork settles the InfiniBand expectations. A profile that declares
+// NIC slots (MEP-0016) takes them from those slots, resolved with the chart's
+// NIC profiles as the chart appends them: the RDMA devices the node agent
+// shows through the legacy ib renderer.
+func (p *Profile) applyNetwork(profilesDir string, data []byte, raw rawProfile) error {
 	// An IB-enabled profile that forgot hcas_per_gpu would silently expect 0
-	// HCAs; every shipped profile sets it explicitly (1, or 3 on vrnvl72).
-	// Default to 1 when enabled but unset so a missing key does not weaken
-	// the assertion.
+	// HCAs; every profile with an infiniband block sets it explicitly. Default
+	// to 1 when enabled but unset so a missing key does not weaken the
+	// assertion.
 	if p.ibEnabled && p.hcasPerGPU == 0 {
 		p.hcasPerGPU = 1
 	}
-	return p, nil
+	doc, err := declaration.DecodeDocument(data)
+	if err != nil {
+		return err
+	}
+	if len(doc.Slots) == 0 {
+		return nil
+	}
+	if doc.Profiles, err = chartNICProfiles(profilesDir); err != nil {
+		return err
+	}
+	nics, err := nicstate.Resolve(nicstate.Input{
+		Node:     nicstate.FileNode(p.Name),
+		Topology: &v1alpha1.SGPUTopology{GPUSlots: gpuSlots(raw), NICs: doc.Slots},
+		RDMA:     doc.RDMA,
+		Profiles: doc.Profiles,
+	})
+	if err != nil {
+		return err
+	}
+	legacy, ok := nics.Legacy()
+	p.ibEnabled, p.hcaCount, p.roce = ok, legacy.Count, legacy.LinkLayer == "Ethernet"
+	return nil
+}
+
+// chartNICProfiles reads the NIC profiles the chart ships beside its GPU
+// profiles.
+func chartNICProfiles(profilesDir string) (declaration.Profiles, error) {
+	paths, err := filepath.Glob(filepath.Join(profilesDir, "..", "nics", "*.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	out := declaration.Profiles{}
+	for _, path := range paths {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		nic, err := declaration.DecodeProfile(b)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		out[nic.Name] = nic
+	}
+	return out, nil
+}
+
+// gpuSlots places the profile's GPUs for NIC slots, which name them by index.
+func gpuSlots(raw rawProfile) []v1alpha1.GPUSlot {
+	var out []v1alpha1.GPUSlot
+	for _, d := range raw.Devices {
+		addr := strings.ToLower(d.PCI.BusID)
+		if len(addr) < 7 {
+			continue
+		}
+		out = append(out, v1alpha1.GPUSlot{Index: int32(d.Index), PCIAddress: addr, RootComplex: "pci" + addr[:7]})
+	}
+	return out
 }
 
 // pciLocality returns every PCI address pcie_topology declares, lowercased, and
@@ -555,6 +628,9 @@ func (p Profile) MIGCapable() bool { return p.migMaxInstances > 0 }
 func (p Profile) ExpectedHCAs() int {
 	if !p.ibEnabled {
 		return 0
+	}
+	if p.hcaCount > 0 {
+		return p.hcaCount
 	}
 	return p.gpuCount * p.hcasPerGPU
 }

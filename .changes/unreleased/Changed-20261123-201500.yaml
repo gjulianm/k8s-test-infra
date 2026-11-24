@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  profiles: `gb300` and `vrnvl72` declare their NICs as NIC slots instead of an `infiniband` block, so a `gb300` node now shows ConnectX-8 HCAs at 800 Gb/s; `nics.overrides` selects another NIC configuration, such as GB300 on Ethernet. See the chart guide's NIC slots section.
+time: 2026-11-24T03:15:00Z
+custom:
+  Issue: "1266"

@@ -165,8 +165,9 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
 
 ## InfiniBand mocking
 
-Each profile carries an `infiniband:` block alongside the GPU config. When the
-DaemonSet starts, `mock-ib` reads it and writes a fake sysfs tree at
+Each profile describes its NICs beside the GPU config: `gb300` and `vrnvl72`
+as [NIC slots](#nic-slots), the others as an `infiniband:` block. When the
+DaemonSet starts, `mock-ib` reads them and writes a fake sysfs tree at
 `/var/lib/nvml-mock/ib/sys/class/infiniband/...`. Inside the container, three
 LD_PRELOAD shims cooperate (preload order
 `libibmockumad.so:libibmockverbs.so:libibmocksys.so`):
@@ -234,9 +235,47 @@ RPATH can redirect that.
 | `h100`  | yes | ConnectX-7 (`MT4129`) | NDR 400 Gb/s | 1 |
 | `b200`  | yes | ConnectX-7 (`MT4129`) | NDR 400 Gb/s | 1 |
 | `gb200` | yes | ConnectX-7 (`MT4129`) | NDR 400 Gb/s | 1 |
-| `gb300` | yes | ConnectX-7 (`MT4129`) | NDR 400 Gb/s | 1 |
+| `gb300` | yes | ConnectX-8 (`MT4131`) | XDR 800 Gb/s | 1, from [NIC slots](#nic-slots) |
+| `vrnvl72` | yes, RoCE | ConnectX-9 (`MT4133`) | 200 Gb/s | 3, from [NIC slots](#nic-slots) |
 | `l40s`  | no  | — | — | — |
 | `t4`    | no  | — | — | — |
+
+### NIC slots
+
+A profile with a captured NIC layout declares its NICs as data instead of an
+`infiniband:` block. Each NIC model is an `SNICProfile` in the chart's `nics/`
+directory: its PCI identity, firmware, and every firmware configuration it can
+run, each declared as the ports, PCI functions and RDMA devices it produces.
+The GPU profile's `nics.slots` places NIC instances on the node, each naming a
+profile, a PCI placement and, optionally, a configuration. The
+[CRD reference](crd-reference.md#snicprofile) lists the fields.
+
+The chart appends the NIC profiles the slots name to the node agent's
+configuration. Values change the selection without a new profile:
+
+```bash
+# GB300's four ConnectX-8 NICs in their Ethernet multi-plane configuration
+helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
+  --namespace mokka --create-namespace \
+  --set gpu.profile=gb300 \
+  --set 'nics.overrides[0].slots={nic0,nic1,nic2,nic3}' \
+  --set 'nics.overrides[0].configuration=eth-multiplane'
+```
+
+`nics.customProfiles` adds NIC models the chart doesn't ship, under names of
+their own, and `nics.slots` replaces the profile's slots. A slot that names an
+unknown NIC profile fails the render. A declaration the node agent can't
+resolve, such as an unknown configuration, doesn't stop the node: its GPUs are
+simulated without NICs, the agent logs the error, and `/readyz` names it under
+`nics`.
+
+The node agent resolves each slot into PCI functions, RDMA devices and netdevs
+with identifiers derived from the node's name. Until the `ib` simulator
+renders that state, a node shows its RDMA devices the way an `infiniband:`
+block would: those of the lowest-addressed RDMA device's link layer, all as
+that device's model. A `gb300` node shows its four ConnectX-8 devices on
+InfiniBand and not the BlueField-3's two Ethernet ports; a `vrnvl72` node
+shows its twelve RoCE devices as ConnectX-9.
 
 ### `infiniband:` block schema
 
@@ -297,8 +336,9 @@ Two options, depending on intent:
 
   This disables `ibstat` / `ibping` / `iblinkinfo` mocking in the pod. The
   chart still renders the IB `Service` and `NetworkPolicy` because those track
-  the profile's `infiniband.enabled`, not the tier — use the next option to
-  drop them too.
+  whether the profile has RDMA devices (its `infiniband.enabled`, or NIC slots
+  whose configurations have RDMA devices), not the tier — use the next option
+  to drop them too.
 
 - **Set `infiniband.enabled: false` in the profile** via a custom profile
   file (preferred for full control). Note that `gpu.customConfig` *replaces

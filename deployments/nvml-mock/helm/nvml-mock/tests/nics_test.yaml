@@ -290,3 +290,22 @@ tests:
       - failedTemplate:
           errorMessage: 'the GPU profile document repeats the top-level key "software"; merge the two'
 
+  # GPU overlays turn the document into a map, which would drop the repeat.
+  - it: should refuse a repeated top-level NIC key with a GPU overlay set
+    set:
+      driverVersion: "580.95.05"
+      gpu:
+        customConfig: |
+          version: "1.0"
+          system:
+            driver_version: "580.65.06"
+          devices:
+            - index: 0
+          software:
+            rdma: {umad: true}
+          software:
+            rdma: {umad: false}
+    asserts:
+      - failedTemplate:
+          errorMessage: 'the GPU profile document repeats the top-level key "software"; merge the two'
+

@@ -650,9 +650,9 @@ merged over the profile's software.rdma, field by field.
 {{- if and (or $nics.rootPorts $nics.gpuParents) (not $nics.slots) -}}
 {{- fail "nics.rootPorts and nics.gpuParents place the root ports and GPUs for nics.slots; set nics.slots too, or leave them empty to keep the GPU profile's" -}}
 {{- end -}}
-{{- /* Converting the document to a map keeps the last of a repeated key, so a repeated top-level NIC key would be dropped silently. */ -}}
+{{- /* Converting the document to a map keeps the last of a repeated key, so a repeated top-level NIC key would be dropped silently. GPU overlays convert it, so the raw profile is checked. */ -}}
 {{- range $key := list "nics" "software" "nic_overrides" "nic_profiles" -}}
-{{- if gt (len (regexFindAll (printf "(?m)^%s:" $key) (include "nvml-mock.gpuConfig" $) -1)) 1 -}}
+{{- if gt (len (regexFindAll (printf "(?m)^%s:" $key) (include "nvml-mock.gpuConfigBase" $) -1)) 1 -}}
 {{- fail (printf "the GPU profile document repeats the top-level key %q; merge the two" $key) -}}
 {{- end -}}
 {{- end -}}

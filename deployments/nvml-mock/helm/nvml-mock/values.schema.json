@@ -711,11 +711,15 @@
           "items": {
             "type": "object",
             "required": [
+              "apiVersion",
               "kind",
               "metadata",
               "spec"
             ],
             "properties": {
+              "apiVersion": {
+                "const": "mokka.nvidia.com/v1alpha1"
+              },
               "kind": {
                 "const": "SNICProfile"
               },

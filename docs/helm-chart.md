@@ -268,13 +268,17 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
 `nics.customProfiles` adds NIC models the chart doesn't ship, under names of
 their own. `nics.slots` replaces the profile's slots, root ports and GPU
 parents, which name each other's addresses; set `nics.rootPorts` and
-`nics.gpuParents` with it. A slot that names an unknown NIC profile fails the
-render. A declaration the node agent can't resolve, such as an unknown
-configuration, doesn't stop the node: it keeps the NICs it last resolved, or
-has none if it never resolved any, and its GPUs are simulated as usual. The
-agent logs the error, records it as a Warning Event on its pod
-(`NICDeclarationIgnored`), and `/readyz` names it under `nics` while the probe
-stays OK. A fixed declaration applies on the same pod, without a restart.
+`nics.gpuParents` with it. The render fails, listing the valid choices, on a
+slot naming an unknown NIC profile or configuration and on an override naming
+a slot the node doesn't have.
+
+A declaration the node agent still can't resolve, such as a PCI device placed
+outside its root complex or a ConfigMap edited by hand, doesn't stop the node:
+it keeps the NICs it last resolved, or has none if it never resolved any, and
+its GPUs are simulated as usual. The agent logs the error, records it as a
+Warning Event on its pod (`NICDeclarationIgnored`), and `/readyz` names it
+under `nics` while the probe stays OK. A fixed declaration applies on the same
+pod, without a restart.
 
 The node agent resolves each slot into PCI functions, RDMA devices and netdevs
 with identifiers derived from the node's name. Until the `ib` simulator

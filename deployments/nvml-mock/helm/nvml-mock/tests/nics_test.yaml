@@ -94,6 +94,38 @@ tests:
       - failedTemplate:
           errorMessage: 'NIC slot nic0 names unknown NIC profile "cx10". Available NIC profiles: bf3-b3240, bf4-vr, cx7-hhhl, cx8-aws-vf, cx8-c8280z, cx9-vr, efa-c5n. Or add it to nics.customProfiles.'
 
+  # Mistakes the chart can see fail the render, before any node drops its NICs.
+  - it: should fail on an override naming an unknown slot, listing the node's
+    set:
+      nics:
+        overrides:
+          - slots: [nic9]
+            configuration: eth-multiplane
+    asserts:
+      - failedTemplate:
+          errorMessage: 'nics.overrides[0] names NIC slot "nic9", which the node doesn''t have. NIC slots: nic0, nic1, nic2, nic3, frontend0'
+
+  - it: should fail on a configuration the slot's profile doesn't have, listing its own
+    set:
+      nics:
+        overrides:
+          - slots: [nic0]
+            configuration: eth
+    asserts:
+      - failedTemplate:
+          errorMessage: 'NIC slot nic0: NIC profile cx8-c8280z has no configuration "eth". Configurations: ib-xdr-4plane, eth-multiplane'
+
+  - it: should check the configuration against the profile an override sets
+    set:
+      nics:
+        overrides:
+          - slots: [frontend0]
+            profile: cx7-hhhl
+            configuration: eth-multiplane
+    asserts:
+      - failedTemplate:
+          errorMessage: 'NIC slot frontend0: NIC profile cx7-hhhl has no configuration "eth-multiplane". Configurations: eth-2x200-2host'
+
   - it: should use a custom NIC profile a slot names
     set:
       nics:
@@ -214,3 +246,16 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "nics.rootPorts and nics.gpuParents place the root ports and GPUs for nics.slots; set nics.slots too, or leave them empty to keep the GPU profile's"
+
+  # The node agent decodes a NIC profile only with its apiVersion.
+  - it: should refuse a custom NIC profile without apiVersion
+    set:
+      nics:
+        customProfiles:
+          - kind: SNICProfile
+            metadata:
+              name: cx7-oem
+            spec: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: "missing property 'apiVersion'"

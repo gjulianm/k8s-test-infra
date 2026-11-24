@@ -531,12 +531,25 @@ when set, otherwise the GPU profile's.
 Each NIC slot's profile and configuration once nics.overrides apply, as YAML
 under "slots". The node agent applies the overrides the same way: in order, a
 later one winning, and a new profile dropping the slot's configuration, whose
-name belongs to the old profile.
+name belongs to the old profile. An override naming a slot the node doesn't
+have fails the render with the slots it does.
 */}}
 {{- define "nvml-mock.nicSelection" -}}
 {{- $nics := .Values.nics | default dict -}}
+{{- $slots := get (fromYaml (include "nvml-mock.nicSlots" .)) "slots" | default list -}}
+{{- $names := list -}}
+{{- range $s := $slots -}}
+{{- $names = append $names $s.slot -}}
+{{- end -}}
+{{- range $i, $o := $nics.overrides -}}
+{{- range $name := $o.slots | default list -}}
+{{- if and $names (not (has $name $names)) -}}
+{{- fail (printf "nics.overrides[%d] names NIC slot %q, which the node doesn't have. NIC slots: %s" $i $name (join ", " $names)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $selected := list -}}
-{{- range $s := get (fromYaml (include "nvml-mock.nicSlots" .)) "slots" | default list -}}
+{{- range $s := $slots -}}
 {{- $sel := dict "slot" $s.slot "profile" $s.profile "configuration" ($s.configuration | default "") -}}
 {{- range $o := $nics.overrides -}}
 {{- if has $s.slot ($o.slots | default list) -}}
@@ -578,8 +591,9 @@ an SNICProfile object couldn't in control-plane mode.
 {{/*
 The NIC part of the node agent's config document, as YAML: nic_profiles, the
 NIC profiles the slots name once the overrides apply, and nic_overrides. Empty
-for a node without NIC slots. A slot naming a profile the chart doesn't have
-fails the render with the ones it does.
+for a node without NIC slots. A slot naming a profile the chart doesn't have,
+or a configuration its profile doesn't have, fails the render with the ones
+it does.
 */}}
 {{- define "nvml-mock.nicConfig" -}}
 {{- $nics := .Values.nics | default dict -}}
@@ -590,6 +604,15 @@ fails the render with the ones it does.
 {{- range $s := $slots -}}
 {{- if not (hasKey $available $s.profile) -}}
 {{- fail (printf "NIC slot %s names unknown NIC profile %q. Available NIC profiles: %s. Or add it to nics.customProfiles." $s.slot $s.profile (join ", " (keys $available | sortAlpha))) -}}
+{{- end -}}
+{{- if $s.configuration -}}
+{{- $configurations := list -}}
+{{- range $c := dig "spec" "configurations" list (get $available $s.profile) -}}
+{{- $configurations = append $configurations $c.name -}}
+{{- end -}}
+{{- if not (has $s.configuration $configurations) -}}
+{{- fail (printf "NIC slot %s: NIC profile %s has no configuration %q. Configurations: %s" $s.slot $s.profile $s.configuration (join ", " $configurations)) -}}
+{{- end -}}
 {{- end -}}
 {{- $names = append $names $s.profile -}}
 {{- end -}}

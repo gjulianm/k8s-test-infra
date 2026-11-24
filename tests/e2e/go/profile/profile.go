@@ -13,8 +13,8 @@
 //
 //   - ExpectedGPUs  = len(devices)                         (nvml-mock.gpuCount)
 //   - ExpectedHCAs  = infiniband.enabled ? GPUs*hcas_per_gpu : 0, or, for a
-//     profile with NIC slots, the RDMA devices the node agent shows through
-//     the legacy ib renderer (nicstate.NICs.Legacy)
+//     profile with NIC slots, the RDMA devices its captured node shows
+//     (slotNICs)
 //   - ExpectedNV    = len(nvlink.switches) > 0 ? links_per_gpu : 0
 //   - FabricMgr     = len(nvlink.switches) > 0 || device_defaults.fabric.state == "auto"
 //   - ExpectedPCIBridges = nvlink.switches carrying a device_id
@@ -28,6 +28,7 @@
 package profile
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,10 +38,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/gpuarch"
-	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
-	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
 // KnownProfiles is the full set of chart profiles shipped in the repo. The
@@ -144,6 +142,10 @@ type rawProfile struct {
 		HCAsPerGPU int    `json:"hcas_per_gpu"`
 		LinkLayer  string `json:"link_layer"`
 	} `json:"infiniband"`
+	// NICs are the profile's NIC slots (MEP-0016), only counted here.
+	NICs struct {
+		Slots []any `json:"slots"`
+	} `json:"nics"`
 	PCIeTopology struct {
 		RootComplexes []struct {
 			ID       string   `json:"id"`
@@ -352,17 +354,17 @@ func Load(profilesDir, name string) (Profile, error) {
 		p.pciRoots = 1
 	}
 	p.pciAddrs, p.gpuNUMA = pciLocality(raw)
-	if err := p.applyNetwork(profilesDir, data, raw); err != nil {
+	if err := p.applyNetwork(raw); err != nil {
 		return Profile{}, fmt.Errorf("profile %q: %w", path, err)
 	}
 	return p, nil
 }
 
 // applyNetwork settles the InfiniBand expectations. A profile that declares
-// NIC slots (MEP-0016) takes them from those slots, resolved with the chart's
-// NIC profiles as the chart appends them: the RDMA devices the node agent
-// shows through the legacy ib renderer.
-func (p *Profile) applyNetwork(profilesDir string, data []byte, raw rawProfile) error {
+// NIC slots (MEP-0016) takes them from slotNICs, written from the hardware
+// captures, so a bug in the node agent's resolver can't move the expectation
+// with it.
+func (p *Profile) applyNetwork(raw rawProfile) error {
 	// An IB-enabled profile that forgot hcas_per_gpu would silently expect 0
 	// HCAs; every profile with an infiniband block sets it explicitly. Default
 	// to 1 when enabled but unset so a missing key does not weaken the
@@ -370,74 +372,31 @@ func (p *Profile) applyNetwork(profilesDir string, data []byte, raw rawProfile) 
 	if p.ibEnabled && p.hcasPerGPU == 0 {
 		p.hcasPerGPU = 1
 	}
-	doc, err := declaration.DecodeDocument(data)
-	if err != nil {
-		return err
-	}
-	if len(doc.Slots) == 0 {
+	if len(raw.NICs.Slots) == 0 {
 		return nil
 	}
-	if doc.Profiles, err = chartNICProfiles(profilesDir); err != nil {
-		return err
+	nics, ok := slotNICs[p.Name]
+	if !ok {
+		return errors.New("the profile declares NIC slots: add the RDMA devices its captured node shows to slotNICs")
 	}
-	gpus, err := doc.GPUSlots(gpuSlots(raw))
-	if err != nil {
-		return err
-	}
-	nics, err := nicstate.Resolve(nicstate.Input{
-		Node:     nicstate.FileNode(p.Name),
-		Topology: &v1alpha1.SGPUTopology{RootPorts: doc.RootPorts, GPUSlots: gpus, NICs: doc.Slots},
-		RDMA:     doc.RDMA,
-		Profiles: doc.Profiles,
-	})
-	if err != nil {
-		return err
-	}
-	legacy, ok := nics.Legacy()
-	p.ibEnabled, p.hcaCount, p.roce = ok, legacy.Count, legacy.LinkLayer == "Ethernet"
+	p.ibEnabled, p.hcaCount, p.roce = true, nics.rdmaDevices, nics.roce
 	return nil
 }
 
-// chartNICProfiles reads the NIC profiles the chart ships beside its GPU
-// profiles.
-func chartNICProfiles(profilesDir string) (declaration.Profiles, error) {
-	paths, err := filepath.Glob(filepath.Join(profilesDir, "..", "nics", "*.yaml"))
-	if err != nil {
-		return nil, err
-	}
-	out := declaration.Profiles{}
-	for _, path := range paths {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		nic, err := declaration.DecodeProfile(b)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-		out[nic.Name] = nic
-	}
-	return out, nil
-}
-
-// gpuSlots places the profile's GPUs for NIC slots, which name them by index,
-// in the root complexes pcie_topology declares, as the node agent does.
-func gpuSlots(raw rawProfile) []v1alpha1.GPUSlot {
-	var out []v1alpha1.GPUSlot
-	for _, d := range raw.Devices {
-		addr := strings.ToLower(d.PCI.BusID)
-		if len(addr) < 7 {
-			continue
-		}
-		slot := v1alpha1.GPUSlot{Index: int32(d.Index), PCIAddress: addr, RootComplex: "pci" + addr[:7], NumaNode: -1}
-		for _, rc := range raw.PCIeTopology.RootComplexes {
-			if slices.ContainsFunc(rc.Devices, func(a string) bool { return strings.EqualFold(a, addr) }) {
-				slot.RootComplex, slot.NumaNode = rc.ID, int32(rc.NUMANode)
-			}
-		}
-		out = append(out, slot)
-	}
-	return out
+// slotNICs are the RDMA devices a node of each profile with NIC slots shows
+// through the ib simulator, as counted on the captured node.
+var slotNICs = map[string]struct {
+	rdmaDevices int
+	roce        bool
+}{
+	// A GB300 NVL72 tray on InfiniBand: the four ConnectX-8 scale-out NICs.
+	// The BlueField-3's two Ethernet RDMA devices show only once the ib
+	// simulator renders the NIC state itself (#1355); until then it shows
+	// the devices of one link layer.
+	"gb300": {rdmaDevices: 4},
+	// tests/hardware-captures/vr-nvl72/node-a/host-rdma-link.txt: mlx5_0 to
+	// mlx5_11, eight ConnectX-9 and four BlueField-4 PFs, all on Ethernet.
+	"vrnvl72": {rdmaDevices: 12, roce: true},
 }
 
 // pciLocality returns every PCI address pcie_topology declares, lowercased, and

@@ -168,3 +168,13 @@ tests:
       - matchRegex:
           path: data["config.yaml"]
           pattern: 'NVIDIA A100'
+
+  # helm upgrade --reuse-values from a chart version without nics values
+  # leaves the release with no nics block at all.
+  - it: should render a release whose values have no nics block
+    set:
+      nics: null
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^    name: cx8-c8280z$'

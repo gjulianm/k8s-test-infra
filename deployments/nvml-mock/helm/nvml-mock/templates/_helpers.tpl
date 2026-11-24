@@ -515,8 +515,9 @@ The node's NIC slots (MEP-0016), as YAML under "slots": nics.slots from values
 when set, otherwise the GPU profile's.
 */}}
 {{- define "nvml-mock.nicSlots" -}}
-{{- if .Values.nics.slots -}}
-{{- toYaml (dict "slots" .Values.nics.slots) -}}
+{{- $nics := .Values.nics | default dict -}}
+{{- if $nics.slots -}}
+{{- toYaml (dict "slots" $nics.slots) -}}
 {{- else -}}
 {{- $cfg := fromYaml (include "nvml-mock.gpuConfig" .) -}}
 {{- if hasKey $cfg "Error" -}}
@@ -533,10 +534,11 @@ later one winning, and a new profile dropping the slot's configuration, whose
 name belongs to the old profile.
 */}}
 {{- define "nvml-mock.nicSelection" -}}
+{{- $nics := .Values.nics | default dict -}}
 {{- $selected := list -}}
 {{- range $s := get (fromYaml (include "nvml-mock.nicSlots" .)) "slots" | default list -}}
 {{- $sel := dict "slot" $s.slot "profile" $s.profile "configuration" ($s.configuration | default "") -}}
-{{- range $o := $.Values.nics.overrides -}}
+{{- range $o := $nics.overrides -}}
 {{- if has $s.slot ($o.slots | default list) -}}
 {{- if and $o.profile (ne $o.profile (get $sel "profile")) -}}
 {{- $_ := set $sel "profile" $o.profile -}}
@@ -558,12 +560,13 @@ files and nics.customProfiles. A custom profile can't reuse a shipped name, as
 an SNICProfile object couldn't in control-plane mode.
 */}}
 {{- define "nvml-mock.nicProfiles" -}}
+{{- $nics := .Values.nics | default dict -}}
 {{- $profiles := dict -}}
 {{- range $path, $_ := .Files.Glob "nics/*.yaml" -}}
 {{- $p := $.Files.Get $path | fromYaml -}}
 {{- $_ := set $profiles $p.metadata.name $p -}}
 {{- end -}}
-{{- range $p := .Values.nics.customProfiles -}}
+{{- range $p := $nics.customProfiles -}}
 {{- if hasKey $profiles $p.metadata.name -}}
 {{- fail (printf "nics.customProfiles: %q is a NIC profile the chart ships; give the custom profile a name of its own" $p.metadata.name) -}}
 {{- end -}}
@@ -579,6 +582,7 @@ for a node without NIC slots. A slot naming a profile the chart doesn't have
 fails the render with the ones it does.
 */}}
 {{- define "nvml-mock.nicConfig" -}}
+{{- $nics := .Values.nics | default dict -}}
 {{- $slots := get (fromYaml (include "nvml-mock.nicSelection" .)) "slots" | default list -}}
 {{- if $slots -}}
 {{- $available := fromYaml (include "nvml-mock.nicProfiles" .) -}}
@@ -593,8 +597,8 @@ fails the render with the ones it does.
 {{- range $name := $names | uniq | sortAlpha -}}
 {{- $profiles = append $profiles (get $available $name) -}}
 {{- end -}}
-{{- toYaml (dict "nic_profiles" $profiles "nic_overrides" (.Values.nics.overrides | default list)) -}}
-{{- else if .Values.nics.overrides -}}
+{{- toYaml (dict "nic_profiles" $profiles "nic_overrides" ($nics.overrides | default list)) -}}
+{{- else if $nics.overrides -}}
 {{- fail "nics.overrides is set, but the node has no NIC slots: the GPU profile declares none and nics.slots is empty" -}}
 {{- end -}}
 {{- end }}
@@ -623,12 +627,13 @@ The node agent's config document: the GPU config, then the NIC part. The GPU
 config stays as written unless nics.slots replaces the profile's slots.
 */}}
 {{- define "nvml-mock.nodeConfig" -}}
+{{- $nics := .Values.nics | default dict -}}
 {{- $nic := include "nvml-mock.nicConfig" . -}}
 {{- if not $nic -}}
 {{- include "nvml-mock.gpuConfig" . -}}
-{{- else if .Values.nics.slots -}}
+{{- else if $nics.slots -}}
 {{- $cfg := fromYaml (include "nvml-mock.gpuConfig" .) -}}
-{{- $_ := set $cfg "nics" (mergeOverwrite (get $cfg "nics" | default dict) (dict "slots" .Values.nics.slots)) -}}
+{{- $_ := set $cfg "nics" (mergeOverwrite (get $cfg "nics" | default dict) (dict "slots" $nics.slots)) -}}
 {{- toYaml (mergeOverwrite $cfg (fromYaml $nic)) -}}
 {{- else -}}
 {{- include "nvml-mock.gpuConfig" . | trimSuffix "\n" }}

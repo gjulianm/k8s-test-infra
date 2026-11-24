@@ -108,15 +108,19 @@ func (s sink) do(r *rest.Request) (*corev1.Event, error) {
 	return out, r.Do(ctx).Into(out)
 }
 
-// Warning records a Warning Event on the pod.
+// Warning flags something the agent degraded without failing, such as an
+// ignored NIC declaration, where `kubectl describe pod` and event-based
+// alerts see it; the pod itself stays ready.
 func (r *Recorder) Warning(reason, message string) {
 	r.recorder.Event(r.pod, corev1.EventTypeWarning, reason, message)
 }
 
-// Normal records a Normal Event on the pod.
+// Normal marks the end of what a Warning flagged, so the pod's events show
+// that it recovered rather than only that it once degraded.
 func (r *Recorder) Normal(reason, message string) {
 	r.recorder.Event(r.pod, corev1.EventTypeNormal, reason, message)
 }
 
-// Shutdown stops recording.
+// Shutdown releases the broadcaster's goroutine when the agent exits; an
+// Event still queued is dropped, since the pod that would show it is going.
 func (r *Recorder) Shutdown() { r.broadcaster.Shutdown() }

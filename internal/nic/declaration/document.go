@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"sigs.k8s.io/yaml"
 
@@ -14,14 +16,34 @@ import (
 )
 
 // Document is the NIC part of a file-mode Node's config document: the GPU
-// profile's software.rdma and nics.slots, and the nic_profiles and
+// profile's software.rdma and nics block, and the nic_profiles and
 // nic_overrides the chart appends. The rest of the document is the NVML
-// engine's.
+// engine's, including where the GPUs sit.
 type Document struct {
-	RDMA      *v1alpha1.RDMASoftware
-	Slots     []v1alpha1.NICSlot
-	Overrides []v1alpha1.NICOverride
-	Profiles  Profiles
+	RDMA *v1alpha1.RDMASoftware
+	// RootPorts are the Node's PCIe root ports.
+	RootPorts []v1alpha1.RootPort
+	// GPUParents are the parents of the GPUs in the PCIe tree, by GPU index.
+	GPUParents map[int32]string
+	Slots      []v1alpha1.NICSlot
+	Overrides  []v1alpha1.NICOverride
+	Profiles   Profiles
+}
+
+// GPUSlots sets the parent of each GPU slot from nics.gpuParents. A parent for
+// a GPU the profile doesn't declare is an error.
+func (d *Document) GPUSlots(slots []v1alpha1.GPUSlot) ([]v1alpha1.GPUSlot, error) {
+	out := slices.Clone(slots)
+	var errs []error
+	for _, index := range slices.Sorted(maps.Keys(d.GPUParents)) {
+		i := slices.IndexFunc(out, func(g v1alpha1.GPUSlot) bool { return g.Index == index })
+		if i < 0 {
+			errs = append(errs, fmt.Errorf("nics.gpuParents names GPU %d, which the profile doesn't declare", index))
+			continue
+		}
+		out[i].Parent = d.GPUParents[index]
+	}
+	return out, errors.Join(errs...)
 }
 
 // Declares reports whether the document declares any NICs.
@@ -46,7 +68,9 @@ func DecodeDocument(data []byte) (*Document, error) {
 	out := &Document{Profiles: Profiles{}}
 	var software map[string]json.RawMessage
 	var nics struct {
-		Slots []v1alpha1.NICSlot `json:"slots"`
+		RootPorts  []v1alpha1.RootPort `json:"rootPorts"`
+		GPUParents map[int32]string    `json:"gpuParents"`
+		Slots      []v1alpha1.NICSlot  `json:"slots"`
 	}
 	var profiles []json.RawMessage
 	errs := []error{
@@ -58,7 +82,7 @@ func DecodeDocument(data []byte) (*Document, error) {
 	// software may come to describe more of the image than RDMA, so only its
 	// rdma key is held to the NIC schema.
 	errs = append(errs, decodeKey(software, "rdma", "software.rdma", &out.RDMA))
-	out.Slots = nics.Slots
+	out.RootPorts, out.GPUParents, out.Slots = nics.RootPorts, nics.GPUParents, nics.Slots
 	for _, raw := range profiles {
 		p, err := DecodeProfile(raw)
 		if err != nil {

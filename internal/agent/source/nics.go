@@ -27,7 +27,6 @@ func compileNetworking(data []byte, cfg *engine.YAMLConfig, state *agent.State, 
 	nics, declared, err := compileNICs(data, cfg, nodeName(state))
 	if err != nil {
 		state.NICError = err.Error()
-		zap.L().Error("NIC declaration ignored; the node's GPUs are simulated without NICs", zap.Error(err))
 	}
 	state.NICs = nics
 	if !declared {
@@ -56,9 +55,13 @@ func compileNICs(data []byte, cfg *engine.YAMLConfig, node string) (nicstate.NIC
 	if !doc.Declares() {
 		return nicstate.NICs{}, false, nil
 	}
+	gpus, err := doc.GPUSlots(nicGPUSlots(cfg))
+	if err != nil {
+		return nicstate.NICs{}, true, err
+	}
 	nics, err := nicstate.Resolve(nicstate.Input{
 		Node:      nicstate.FileNode(node),
-		Topology:  &v1alpha1.SGPUTopology{GPUSlots: nicGPUSlots(cfg), NICs: doc.Slots},
+		Topology:  &v1alpha1.SGPUTopology{RootPorts: doc.RootPorts, GPUSlots: gpus, NICs: doc.Slots},
 		Overrides: doc.Overrides,
 		RDMA:      doc.RDMA,
 		Profiles:  doc.Profiles,

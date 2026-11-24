@@ -624,16 +624,24 @@ is what the mock InfiniBand stack serves.
 
 {{/*
 The node agent's config document: the GPU config, then the NIC part. The GPU
-config stays as written unless nics.slots replaces the profile's slots.
+config stays as written unless nics.slots replaces the profile's NIC tree: its
+slots, root ports and GPU parents, which name each other's addresses, so they
+are replaced together.
 */}}
 {{- define "nvml-mock.nodeConfig" -}}
 {{- $nics := .Values.nics | default dict -}}
+{{- if and (or $nics.rootPorts $nics.gpuParents) (not $nics.slots) -}}
+{{- fail "nics.rootPorts and nics.gpuParents place the root ports and GPUs for nics.slots; set nics.slots too, or leave them empty to keep the GPU profile's" -}}
+{{- end -}}
 {{- $nic := include "nvml-mock.nicConfig" . -}}
 {{- if not $nic -}}
 {{- include "nvml-mock.gpuConfig" . -}}
 {{- else if $nics.slots -}}
 {{- $cfg := fromYaml (include "nvml-mock.gpuConfig" .) -}}
-{{- $_ := set $cfg "nics" (mergeOverwrite (get $cfg "nics" | default dict) (dict "slots" $nics.slots)) -}}
+{{- $tree := dict "slots" $nics.slots -}}
+{{- with $nics.rootPorts }}{{ $_ := set $tree "rootPorts" . }}{{ end -}}
+{{- with $nics.gpuParents }}{{ $_ := set $tree "gpuParents" . }}{{ end -}}
+{{- $_ := set $cfg "nics" $tree -}}
 {{- toYaml (mergeOverwrite $cfg (fromYaml $nic)) -}}
 {{- else -}}
 {{- include "nvml-mock.gpuConfig" . | trimSuffix "\n" }}

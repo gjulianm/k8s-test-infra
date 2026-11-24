@@ -247,8 +247,11 @@ A profile with a captured NIC layout declares its NICs as data instead of an
 directory: its PCI identity, firmware, and every firmware configuration it can
 run, each declared as the ports, PCI functions and RDMA devices it produces.
 The GPU profile's `nics.slots` places NIC instances on the node, each naming a
-profile, a PCI placement and, optionally, a configuration. The
-[CRD reference](crd-reference.md#snicprofile) lists the fields.
+profile, a PCI placement and, optionally, a configuration. GPUs, NIC devices
+and NIC switch ports share one PCIe tree: `nics.rootPorts` lists the root
+ports, and `nics.gpuParents` names the root port or NIC switch port each GPU
+sits below. The [CRD reference](crd-reference.md#snicprofile) lists the
+fields.
 
 The chart appends the NIC profiles the slots name to the node agent's
 configuration. Values change the selection without a new profile:
@@ -263,11 +266,15 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
 ```
 
 `nics.customProfiles` adds NIC models the chart doesn't ship, under names of
-their own, and `nics.slots` replaces the profile's slots. A slot that names an
-unknown NIC profile fails the render. A declaration the node agent can't
-resolve, such as an unknown configuration, doesn't stop the node: its GPUs are
-simulated without NICs, the agent logs the error, and `/readyz` names it under
-`nics`.
+their own. `nics.slots` replaces the profile's slots, root ports and GPU
+parents, which name each other's addresses; set `nics.rootPorts` and
+`nics.gpuParents` with it. A slot that names an unknown NIC profile fails the
+render. A declaration the node agent can't resolve, such as an unknown
+configuration, doesn't stop the node: it keeps the NICs it last resolved, or
+has none if it never resolved any, and its GPUs are simulated as usual. The
+agent logs the error, records it as a Warning Event on its pod
+(`NICDeclarationIgnored`), and `/readyz` names it under `nics` while the probe
+stays OK. A fixed declaration applies on the same pod, without a restart.
 
 The node agent resolves each slot into PCI functions, RDMA devices and netdevs
 with identifiers derived from the node's name. Until the `ib` simulator
@@ -377,7 +384,7 @@ $ cat /var/lib/nvml-mock/sys/devices/pci0000:00/0000:07:00.0/numa_node
 | `h100`  | 2 (`pci0000:00`, `pci0000:80`) | 2 (dual socket) | 4 | 4 |
 | `b200`  | 2 (`pci0000:00`, `pci0000:80`) | 2 (dual socket) | 4 | 0 |
 | `gb200` | 2 (`pci0000:00`, `pci0000:40`) | 2 (one per Grace CPU) | 2 | 0 |
-| `gb300` | 2 (`pci0000:00`, `pci0000:40`) | 2 (one per Grace CPU) | 2 | 0 |
+| `gb300` | 4 (`pci0008:00`, `pci0009:00`, `pci0018:00`, `pci0019:00`) | 2 (one per Grace CPU) | 1 | 0 |
 | `l40s`  | 2 (`pci0000:00`, `pci0000:80`) | 2 (dual socket) | 4 | 0 |
 | `t4`    | 1 (`pci0000:00`) | 1 | 4 | 0 |
 
@@ -911,7 +918,8 @@ and nothing nvml-mock can do supplies it without editing a third party's
 DaemonSet, which is why the local source is the route the chart uses.
 
 Writing a feature file rather than the label is why the DaemonSet needs no
-cluster RBAC at all: nothing in the pod calls the Kubernetes API.
+cluster RBAC: the only API call in the pod is the node agent recording Events
+on itself.
 
 ### GPU Profiles
 
@@ -1263,7 +1271,9 @@ The chart deploys:
    `MOCK_MIG_PROFILES_CONFIG`. Rendered only for the five MIG-capable
    profiles, and never with `gpu.customConfig`, whose table is the user's —
    see [where the table lives](mig.md#where-the-table-lives)
-3. **ServiceAccount** — no cluster RBAC; nothing in the pod calls the API
+3. **ServiceAccount** — no cluster RBAC. A Role lets the node agent record
+   Events in the release namespace, and only the node-agent container mounts
+   a token
 
 Consumer components (DRA driver, device plugin) mount `/var/lib/nvml-mock`
 and use `--nvidia-driver-root=/var/lib/nvml-mock/driver` to discover GPUs

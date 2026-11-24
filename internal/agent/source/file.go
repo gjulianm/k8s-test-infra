@@ -20,6 +20,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	ibconfig "github.com/NVIDIA/k8s-test-infra/internal/ib/config"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
 
@@ -50,6 +51,15 @@ type FileSource struct {
 	topologyPath   string
 	resyncInterval time.Duration
 	log            *zap.Logger
+	// resolved is the networking of the last state whose NIC declaration
+	// resolved; nil until one does.
+	resolved *networking
+}
+
+// networking is the part of a State its NIC declaration decides.
+type networking struct {
+	nics    nicstate.NICs
+	network agent.NetworkShape
 }
 
 // NewFileSource returns a FileSource that watches configPath and topologyPath.
@@ -219,8 +229,23 @@ func (f *FileSource) reload(ctx context.Context, ch chan<- agent.Update, lastHas
 	state.ConfigRaw = data
 	state.TopologyRaw = topology
 	state.MIGProfilesRaw = migTable
+	f.keepResolvedNICs(state)
 	f.log.Info("state updated from config", zap.String("config", f.configPath))
 	f.send(ctx, ch, agent.Update{State: state, At: time.Now()})
+}
+
+// keepResolvedNICs fails open on a NIC declaration that doesn't resolve: a
+// node keeps the NICs it last resolved, so a bad edit takes none away from
+// running workloads, and only a node that never resolved one goes without.
+// The next declaration that resolves replaces them.
+func (f *FileSource) keepResolvedNICs(state *agent.State) {
+	if state.NICError == "" {
+		f.resolved = &networking{nics: state.NICs, network: state.NodeShape.Network}
+		return
+	}
+	if f.resolved != nil {
+		state.NICs, state.NodeShape.Network, state.NICsKept = f.resolved.nics, f.resolved.network, true
+	}
 }
 
 func (f *FileSource) send(ctx context.Context, ch chan<- agent.Update, u agent.Update) {

@@ -152,16 +152,23 @@ tests:
       gpu:
         profile: a100
       nics:
+        rootPorts:
+          - {address: "0007:00:00.0", rootComplex: pci0007:00}
+          - {address: "0017:00:00.0", rootComplex: pci0017:00}
+        gpuParents: {"0": "0007:00:00.0"}
         slots:
           - slot: frontend0
             profile: cx7-hhhl
             devices:
-              hostA: {rootComplex: pci0007:00, rootPort: "0007:00:00.0", address: "0007:01:00", parent: "0007:00:00.0", numaNode: 0}
-              hostB: {rootComplex: pci0017:00, rootPort: "0017:00:00.0", address: "0017:01:00", parent: "0017:00:00.0", numaNode: 1}
+              hostA: {rootComplex: pci0007:00, address: "0007:01:00", parent: "0007:00:00.0", numaNode: 0}
+              hostB: {rootComplex: pci0017:00, address: "0017:01:00", parent: "0017:00:00.0", numaNode: 1}
     asserts:
       - matchRegex:
           path: data["config.yaml"]
-          pattern: '(?m)^nics:\n  slots:\n  - devices:'
+          pattern: '(?m)^nics:\n  gpuParents:\n    "0": "0007:00:00\.0"\n  rootPorts:\n  - address: "0007:00:00\.0"\n    rootComplex: pci0007:00\n'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^  slots:\n  - devices:'
       - matchRegex:
           path: data["config.yaml"]
           pattern: '(?m)^    name: cx7-hhhl$'
@@ -178,3 +185,32 @@ tests:
       - matchRegex:
           path: data["config.yaml"]
           pattern: '(?m)^    name: cx8-c8280z$'
+
+  # A profile's root ports and GPU parents name addresses in its own slots, so
+  # nics.slots replaces all three.
+  - it: should drop the GPU profile's root ports and GPU parents with nics.slots
+    set:
+      gpu:
+        profile: gb300
+      nics:
+        slots:
+          - slot: frontend0
+            profile: cx7-hhhl
+            devices:
+              hostA: {rootComplex: pci0007:00, address: "0007:01:00", numaNode: 0}
+    asserts:
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^  (rootPorts|gpuParents):'
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: 'slot: nic0'
+
+  - it: should refuse root ports without nics.slots
+    set:
+      nics:
+        rootPorts:
+          - {address: "0007:00:00.0", rootComplex: pci0007:00}
+    asserts:
+      - failedTemplate:
+          errorMessage: "nics.rootPorts and nics.gpuParents place the root ports and GPUs for nics.slots; set nics.slots too, or leave them empty to keep the GPU profile's"

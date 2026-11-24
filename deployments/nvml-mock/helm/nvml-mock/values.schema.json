@@ -618,7 +618,7 @@
       "properties": {
         "slots": {
           "type": "array",
-          "description": "NIC slots that replace the GPU profile's.",
+          "description": "NIC slots that replace the GPU profile's, with its root ports and GPU parents.",
           "items": {
             "type": "object",
             "required": [
@@ -636,6 +636,38 @@
                 "minLength": 1
               }
             }
+          }
+        },
+        "rootPorts": {
+          "type": "array",
+          "description": "PCIe root ports for nics.slots.",
+          "items": {
+            "type": "object",
+            "required": [
+              "address",
+              "rootComplex"
+            ],
+            "properties": {
+              "address": {
+                "type": "string",
+                "minLength": 1
+              },
+              "rootComplex": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "gpuParents": {
+          "type": "object",
+          "description": "Each GPU's parent in the PCIe tree for nics.slots, by GPU index.",
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
           }
         },
         "overrides": {

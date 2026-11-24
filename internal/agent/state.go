@@ -26,11 +26,15 @@ type State struct {
 	IMEX       IMEXState
 	MIG        MIGState
 	// NICs is the node's resolved NIC state (MEP-0016): empty for a profile
-	// without NIC slots, and for one whose NIC declaration is invalid.
+	// without NIC slots. When the NIC declaration is invalid, it is the state
+	// last resolved, or empty on a node that never resolved one.
 	NICs nicstate.NICs
 	// NICError says why the NIC declaration was ignored; empty when it
 	// resolved. A bad NIC declaration never stops the GPUs from rendering.
 	NICError string
+	// NICsKept is set when NICs is the state last resolved, kept in place of
+	// the declaration NICError names.
+	NICsKept bool
 	// ConfigRaw holds the raw YAML profile bytes so gpudriver can write the
 	// engine config without re-deriving it from the narrower State fields.
 	// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): replace with Profile/Runtime *config.YAMLConfig split — Profile carries
@@ -505,4 +509,18 @@ type Update struct {
 	State *State
 	Err   error
 	At    time.Time
+}
+
+// NICStatus says what the node does about an ignored NIC declaration, for
+// the log, the node agent's Event and /readyz; empty when the declaration
+// resolved.
+func (s *State) NICStatus() string {
+	switch {
+	case s.NICError == "":
+		return ""
+	case s.NICsKept:
+		return "NIC declaration ignored, keeping the NICs last resolved: " + s.NICError
+	default:
+		return "NIC declaration ignored, the node has no NICs until it resolves: " + s.NICError
+	}
 }

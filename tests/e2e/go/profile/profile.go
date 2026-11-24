@@ -380,9 +380,13 @@ func (p *Profile) applyNetwork(profilesDir string, data []byte, raw rawProfile) 
 	if doc.Profiles, err = chartNICProfiles(profilesDir); err != nil {
 		return err
 	}
+	gpus, err := doc.GPUSlots(gpuSlots(raw))
+	if err != nil {
+		return err
+	}
 	nics, err := nicstate.Resolve(nicstate.Input{
 		Node:     nicstate.FileNode(p.Name),
-		Topology: &v1alpha1.SGPUTopology{GPUSlots: gpuSlots(raw), NICs: doc.Slots},
+		Topology: &v1alpha1.SGPUTopology{RootPorts: doc.RootPorts, GPUSlots: gpus, NICs: doc.Slots},
 		RDMA:     doc.RDMA,
 		Profiles: doc.Profiles,
 	})
@@ -416,7 +420,8 @@ func chartNICProfiles(profilesDir string) (declaration.Profiles, error) {
 	return out, nil
 }
 
-// gpuSlots places the profile's GPUs for NIC slots, which name them by index.
+// gpuSlots places the profile's GPUs for NIC slots, which name them by index,
+// in the root complexes pcie_topology declares, as the node agent does.
 func gpuSlots(raw rawProfile) []v1alpha1.GPUSlot {
 	var out []v1alpha1.GPUSlot
 	for _, d := range raw.Devices {
@@ -424,7 +429,13 @@ func gpuSlots(raw rawProfile) []v1alpha1.GPUSlot {
 		if len(addr) < 7 {
 			continue
 		}
-		out = append(out, v1alpha1.GPUSlot{Index: int32(d.Index), PCIAddress: addr, RootComplex: "pci" + addr[:7]})
+		slot := v1alpha1.GPUSlot{Index: int32(d.Index), PCIAddress: addr, RootComplex: "pci" + addr[:7], NumaNode: -1}
+		for _, rc := range raw.PCIeTopology.RootComplexes {
+			if slices.ContainsFunc(rc.Devices, func(a string) bool { return strings.EqualFold(a, addr) }) {
+				slot.RootComplex, slot.NumaNode = rc.ID, int32(rc.NUMANode)
+			}
+		}
+		out = append(out, slot)
 	}
 	return out
 }

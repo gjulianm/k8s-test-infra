@@ -32,12 +32,15 @@ tests:
           devices:
             - index: 0
           nics:
+            rootPorts:
+              - {address: "0007:00:00.0", rootComplex: pci0007:00}
+              - {address: "0017:00:00.0", rootComplex: pci0017:00}
             slots:
               - slot: frontend0
                 profile: cx7-hhhl
                 devices:
-                  hostA: {rootComplex: pci0007:00, rootPort: "0007:00:00.0", address: "0007:01:00", parent: "0007:00:00.0", numaNode: 0}
-                  hostB: {rootComplex: pci0017:00, rootPort: "0017:00:00.0", address: "0017:01:00", parent: "0017:00:00.0", numaNode: 1}
+                  hostA: {rootComplex: pci0007:00, address: "0007:01:00", parent: "0007:00:00.0", numaNode: 0}
+                  hostB: {rootComplex: pci0017:00, address: "0017:01:00", parent: "0017:00:00.0", numaNode: 1}
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env

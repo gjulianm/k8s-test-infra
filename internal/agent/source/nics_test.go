@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -188,24 +189,44 @@ func TestInvalidNICDeclarationFailsOpen(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	f := NewFileSource(configPath, "", 0, zap.NewNop())
 	var hash [32]byte
+	load := func(overrides string) *agent.State {
+		t.Helper()
+		require.NoError(t, os.WriteFile(configPath, assembledDocument(t, "gb300", overrides), 0o600))
+		u := reloadOnce(t, f, &hash)
+		require.NotNil(t, u)
+		require.NoError(t, u.Err, "a bad NIC declaration must not fail the update")
+		require.Len(t, u.State.Devices, 4, "the GPUs are still simulated")
+		return u.State
+	}
+	const bad, badReason = "[{slots: [nic0], configuration: eth}]",
+		`slot nic0 (with NIC overrides): profile cx8-c8280z has no configuration "eth"`
 
-	bad := assembledDocument(t, "gb300", "[{slots: [nic0], configuration: eth}]")
-	require.NoError(t, os.WriteFile(configPath, bad, 0o600))
-	u := reloadOnce(t, f, &hash)
-	require.NotNil(t, u)
-	require.NoError(t, u.Err, "a bad NIC declaration must not fail the update")
-	require.Len(t, u.State.Devices, 4, "the GPUs are still simulated")
-	require.True(t, u.State.NICs.Empty())
-	require.Contains(t, u.State.NICError, `slot nic0 (with NIC overrides): profile cx8-c8280z has no configuration "eth"`)
-	require.False(t, u.State.NodeShape.Network.IBEnabled)
+	// A node that never resolved its NICs starts without them.
+	s := load(bad)
+	require.True(t, s.NICs.Empty())
+	require.False(t, s.NICsKept)
+	require.Contains(t, s.NICError, badReason)
+	require.False(t, s.NodeShape.Network.IBEnabled)
 
-	good := assembledDocument(t, "gb300", "[{slots: [nic0], configuration: eth-multiplane}]")
-	require.NoError(t, os.WriteFile(configPath, good, 0o600))
-	u = reloadOnce(t, f, &hash)
-	require.NotNil(t, u)
-	require.NoError(t, u.Err)
-	require.Empty(t, u.State.NICError)
-	require.Len(t, u.State.NICs.Instances, 5)
+	// Fixing the declaration applies without a restart.
+	s = load("[{slots: [nic0], configuration: eth-multiplane}]")
+	require.Empty(t, s.NICError)
+	require.Len(t, s.NICs.Instances, 5)
+	resolved, network := s.NICs, s.NodeShape.Network
+
+	// A node that resolved its NICs keeps them through a bad edit.
+	s = load(bad)
+	require.Contains(t, s.NICError, badReason)
+	require.True(t, s.NICsKept)
+	require.Equal(t, resolved, s.NICs)
+	require.Equal(t, network, s.NodeShape.Network)
+	require.True(t, strings.HasPrefix(s.NICStatus(), "NIC declaration ignored, keeping the NICs last resolved: "))
+
+	// The next declaration that resolves replaces them.
+	s = load("[]")
+	require.Empty(t, s.NICError)
+	require.False(t, s.NICsKept)
+	require.Equal(t, *resolvedFixture(t, "gb300-nvl72", "node-a", "[]"), s.NICs)
 }
 
 // TestNICDocumentIsStrict checks that a misspelled NIC field is reported, not

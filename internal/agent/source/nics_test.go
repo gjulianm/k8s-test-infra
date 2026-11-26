@@ -266,6 +266,39 @@ func TestKeptNICsMustFitTheNewTree(t *testing.T) {
 	require.True(t, strings.HasPrefix(s.NICStatus(), "NIC declaration ignored, the node has no NICs until it resolves: "))
 }
 
+// TestKeptNICsAreCheckedAsAWholeTree starts from a valid GB300 node and then
+// places GPU 0 below a NIC switch port whose children sit on another bus.
+// Every parent still exists, but the bus rule fails, so the kept NICs can't
+// take that GPU: the node runs without NICs, its GPUs below their root ports.
+func TestKeptNICsAreCheckedAsAWholeTree(t *testing.T) {
+	t.Setenv("NODE_NAME", "node-a")
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	f := NewFileSource(configPath, "", 0, zap.NewNop())
+	var hash [32]byte
+	good := assembledDocument(t, "gb300", "[]")
+	require.NoError(t, os.WriteFile(configPath, good, 0o600))
+	require.Empty(t, reloadOnce(t, f, &hash).State.NICError)
+
+	misplaced := bytes.Replace(good, []byte(`0: "0008:05:00.0"`), []byte(`0: "0008:04:00.0"`), 1)
+	require.NotEqual(t, good, misplaced)
+	require.NoError(t, os.WriteFile(configPath, misplaced, 0o600))
+	u := reloadOnce(t, f, &hash)
+	require.NoError(t, u.Err)
+	s := u.State
+	require.Contains(t, s.NICError, "0008:04:00.0")
+	require.False(t, s.NICsKept, "the kept NICs can't take GPU 0 where the new document puts it")
+	require.True(t, s.NICs.Empty())
+	i := slices.IndexFunc(s.NICs.GPUs, func(g nicstate.GPU) bool { return g.Index == 0 })
+	require.GreaterOrEqual(t, i, 0)
+	require.Equal(t, "0008:00:00.0", s.NICs.GPUs[i].Parent)
+
+	// Restoring the document brings the NICs back.
+	require.NoError(t, os.WriteFile(configPath, good, 0o600))
+	s = reloadOnce(t, f, &hash).State
+	require.Empty(t, s.NICError)
+	require.Equal(t, "0008:05:00.0", s.NICs.GPUs[i].Parent)
+}
+
 // TestNICDocumentIsStrict checks that a misspelled NIC field is reported, not
 // silently dropped.
 func TestNICDocumentIsStrict(t *testing.T) {

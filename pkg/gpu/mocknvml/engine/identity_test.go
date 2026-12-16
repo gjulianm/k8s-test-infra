@@ -111,6 +111,36 @@ func TestApplyNodeIdentity_RackPosition(t *testing.T) {
 	require.EqualValues(t, 21, cfg.DeviceDefaults.Platform.SlotNumber)
 }
 
+// A rack has 18 compute trays. The 19th node of a domain has no seat in it, so
+// it keeps the profile's chassis, tray and slot instead of reporting the chassis
+// of a rack it does not sit in with the seat of the node that holds tray 11.
+func TestApplyNodeIdentity_PastTheLastTrayKeepsTheProfile(t *testing.T) {
+	t.Parallel()
+
+	nodes := make([]string, 19)
+	for i := range nodes {
+		nodes[i] = fmt.Sprintf("n%d", i+1)
+	}
+	topo := &TopologyDocument{Domains: []TopologyDomain{{
+		Name: "rack-1", UUID: "00000000-0000-0000-0000-000000000001",
+		Cliques: []TopologyClique{{ID: 0, Nodes: nodes}},
+	}}}
+	derive := func(node string) *PlatformConfig {
+		cfg := loadProfile(t, "gb200")
+		require.NoError(t, ApplyNodeIdentity(cfg, node, topo))
+		return cfg.DeviceDefaults.Platform
+	}
+
+	last, past := derive("n18"), derive("n19")
+	require.EqualValues(t, 18, last.TrayIndex)
+	require.NotEqual(t, "1822725100200", last.ChassisSerialNumber, "the 18th node sits in the rack")
+
+	// The gb200 profile's own values: tray 11, slot 21, chassis 1822725100200.
+	require.Equal(t, "1822725100200", past.ChassisSerialNumber)
+	require.EqualValues(t, 11, past.TrayIndex)
+	require.EqualValues(t, 21, past.SlotNumber)
+}
+
 func TestApplyNodeIdentity_RackPositionKeepsCapturedOffset(t *testing.T) {
 	t.Parallel()
 

@@ -44,6 +44,41 @@ func parseStart(t *testing.T, args ...string) (string, cri.RuntimeOptions, error
 	return name, opts, err
 }
 
+// --identity-derive reaches the agent from the chart as MOKKA_IDENTITY_DERIVE,
+// so these go through the real start command: the flag's Action must reject a
+// mode the agent does not know, and `node` without a node name, which would
+// otherwise start an agent that derives nothing and says nothing.
+func TestIdentityDerive(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args     []string
+		env      string // MOKKA_IDENTITY_DERIVE, as the chart sets it
+		nodeName string
+		wantErr  string
+	}{
+		"off by default":                   {},
+		"explicitly empty":                 {args: []string{"--identity-derive="}},
+		"node with a node name":            {args: []string{"--identity-derive=node"}, nodeName: "worker-1"},
+		"node without a node name":         {args: []string{"--identity-derive=node"}, wantErr: "NODE_NAME"},
+		"unknown mode":                     {args: []string{"--identity-derive=random"}, nodeName: "worker-1", wantErr: `"random"`},
+		"environment with a node name":     {env: "node", nodeName: "worker-1"},
+		"environment without a node name":  {env: "node", wantErr: "NODE_NAME"},
+		"environment with an unknown mode": {env: "random", nodeName: "worker-1", wantErr: `"random"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("NODE_NAME", tc.nodeName)
+			t.Setenv("MOKKA_IDENTITY_DERIVE", tc.env)
+
+			_, _, err := parseStart(t, tc.args...)
+
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
 func TestContainerRuntimeIsLeftAloneByDefault(t *testing.T) {
 	name, _, err := parseStart(t)
 

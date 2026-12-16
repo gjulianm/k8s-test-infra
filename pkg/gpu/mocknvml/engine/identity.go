@@ -110,11 +110,14 @@ func applyPlatformPosition(cfg *YAMLConfig, nodeName string, topo *TopologyDocum
 // Slots stay unique and the node at the captured tray reports exactly the
 // captured slot; trays on the other side of the switch trays are off by the gap.
 func placeInRack(p *PlatformConfig, tray, slot uint8, domain TopologyDomain, position int) {
-	if p.ChassisSerialNumber != "" {
-		p.ChassisSerialNumber = derivedSerial(domain.UUID, p.ChassisSerialNumber)
-	}
+	// A node past the last tray has no seat in this rack, so it keeps the
+	// profile's chassis along with its tray and slot, rather than claiming the
+	// rack's chassis with the seat of the node that holds that tray.
 	if position > nvl72ComputeTrays {
 		return
+	}
+	if p.ChassisSerialNumber != "" {
+		p.ChassisSerialNumber = derivedSerial(domain.UUID, p.ChassisSerialNumber)
 	}
 	offset := int(slot) - int(tray)
 	if p.SlotNumber != 0 {
